@@ -1,21 +1,17 @@
 # Architecture
 
-## Prototype (implemented)
-React + TypeScript + Vite -> local dev proxy -> Java 21 Spring Boot read-only synthetic catalog.
-No storage, upload, OCR, account, external API, analytics, or cloud. Java binds IPv4 loopback. The API is not an authentication boundary; it serves only fictional metadata.
+## Current implementation
+React/TypeScript builds static assets embedded in the Spring Boot 3 Java 21 JAR. Spring serves both UI and REST API at http://127.0.0.1:8765. No account or cloud. The browser obtains an ephemeral capability from the same origin, sends it in a custom header for API access and stores no key, document or token in browser storage. Loopback host, Origin and Sec-Fetch-Site checks plus CSP defend against ordinary cross-origin webpage access; they are not local OS authentication.
 
-## Target (not implemented)
-Tauri webview -> narrow Rust command bridge -> local Java process (prefer authenticated stdio RPC; alternatively ephemeral loopback port plus per-launch random capability and strict Origin/Host validation) -> vault service.
+VaultStore synchronizes mutations and owns an OS file lock, key and in-memory document records. Its sole data container is versioned: 6-byte magic/version, 16-byte Argon2id salt, 12-byte nonce, AES-GCM ciphertext with 16-byte tag. The entire header is authenticated. Argon2id derives the 256-bit content key directly from the master passphrase using 64 MiB memory, 3 iterations and one lane. There is no separate key wrapping, verifier or password recovery. Every write uses a new random 96-bit nonce and encrypted temporary file, forces the file and atomically replaces the container or fails. Lock wipes the held key and document byte arrays on a best-effort basis; JVM copies and immutable text cannot be guaranteed erased. A crash can leave an encrypted temporary file.
 
-Separate modules: document ingestion, cryptography/key lifecycle, encrypted metadata/index, relationship/rules, reminders and backup. Use a versioned encrypted blob format, random opaque file IDs and SQLCipher for searchable metadata only after validating native Java/desktop packaging. Use Tika and Tesseract in isolated processes with CPU/time/memory limits; never trust parsed content as executable instructions. Local notifications should avoid revealing document names on lock screens.
+The snapshot stores data bytes, hashes, notes, metadata, links, and extracted text together. Limits: 200 documents, 8 MiB each, 32 MiB source bytes, 52 MiB ciphertext container. Linear search and full-snapshot rewrites are intentional MVP tradeoffs. Checks use version-in-code example templates and unexpired document type matching; no authoritative eligibility claims.
 
-## Security design
-Generate a random vault data key with a cryptographically secure RNG. Derive a wrapping key from a master passphrase using Argon2id, unique random salt and versioned calibrated parameters; wrap the data key with authenticated encryption. Use AES-256-GCM with fresh unique 96-bit nonces per encryption under a key; authenticate format/version/object identity; reject tampering. Use established reviewed libraries. Encrypt metadata, indexes, thumbnails and backups; do not log extracted content. Password changes rewrap the data key; recovery requires an explicitly configured recovery secret. No password reset backdoor.
+Optional extraction is opt-in. Text is decoded locally; PDF and image tools run via ProcessBuilder with stdin/stdout, without a shell, with a 12-second time limit and bounded output. No OS sandbox is applied; external tool behavior is not guaranteed. No direct browser PDF rendering. Downloads export plaintext explicitly.
 
-Lock clears accessible keys and decrypted UI state on idle/lock; process memory wiping is best effort. Original files outside the vault are unaffected by import. No secure deletion guarantees on SSDs. Backup format must authenticate contents and support tested restore. File writes should be atomic and recoverable.
+Backup is a copy of the encrypted container, authenticated on restoration with the original password, and only written into an empty vault. Backup rollback is not detected. Imported originals outside Vault remain unaffected.
 
-## Rules and relationships
-Versioned JSON templates identify document types and eligibility predicates, with source and last reviewed date. Readiness is advisory, not official eligibility. Link documents using explicit relation types and user-confirmed metadata. Avoid exposing raw IDs or extracting more than needed.
+## Future
+Move to a per-document encrypted blob format and SQLCipher metadata when storage size warrants it; add password changes and wrapped recovery keys, authenticated backup rotation, isolated parser processes, local notifications, audit events, Tauri native packaging with private IPC, dependency/SBOM checks and platform-specific signing. Do not ship real-data support before independent security review.
 
-## Release gates
-Local-only behavior verified with network denied, malicious input and tamper tests, encrypted persistence/backup, no plaintext files or logs, signed/reproducible packaging where feasible, dependency inventory and licensing review. A security audit is not implied by open source.
+References: https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html and https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html

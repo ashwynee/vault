@@ -1,22 +1,118 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
-type Document = { id: string; title: string; category: string; expiresOn: string | null };
-type Catalog = { mode: string; documents: Document[]; requiredTitles: string[] };
-function App() {
- const [data,setData]=useState<Catalog|null>(null);
- const [error,setError]=useState(false);
- const [query,setQuery]=useState('');
- const [category,setCategory]=useState('All');
- const [selected,setSelected]=useState<Document|null>(null);
- useEffect(()=>{const controller=new AbortController();fetch('/api/demo',{signal:controller.signal}).then(r=>{if(!r.ok)throw Error('API unavailable');return r.json()}).then((d:Catalog)=>{if(d.mode!=='synthetic-only')throw Error('Unexpected mode');setData(d)}).catch(e=>{if(e.name!=='AbortError')setError(true)});return()=>controller.abort()},[]);
- const docs=data?.documents??[];
- const categories=['All',...new Set(docs.map(d=>d.category))];
- const visible=docs.filter(d=>(category==='All'||category===d.category)&&[d.title,d.category].some(t=>t.toLowerCase().includes(query.toLowerCase())));
- const ready=data?.requiredTitles.filter(t=>docs.some(d=>d.title===t)).length??0;
- return <div className="shell"><aside><h1>vault<span>.</span></h1><p>Personal document workspace</p><nav aria-label="Categories">{categories.map(c=><button key={c} aria-pressed={category===c} onClick={()=>{setCategory(c);setSelected(null)}}>{c}</button>)}</nav><div className="warning">Prototype · fictional data only. Encryption and import are not implemented.</div></aside><main><header><div><small>LOCAL DEMO</small><h2>Your documents</h2></div><span className="pill">Synthetic only</span></header><label htmlFor="search">Search documents</label><input id="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search titles or categories"/>
- {error?<p role="alert">Demo API unavailable. Start the Spring Boot backend and reload.</p>:!data?<p role="status">Loading sample catalog…</p>:<><section className="documents" aria-label="Documents">{visible.map(d=><button key={d.id} className="doc" onClick={()=>setSelected(d)}><span>{d.category}</span><strong>{d.title}</strong><small>{d.expiresOn?'Expires '+d.expiresOn:'No expiry listed'}</small></button>)}{visible.length===0&&<p>No matching documents.</p>}</section>
- {selected&&<section className="panel"><button className="close" onClick={()=>setSelected(null)}>Close</button><h3>{selected.title}</h3><p>Category: {selected.category}</p><p>Expiry: {selected.expiresOn??'Not listed'}</p></section>}
- <section className="panel"><h3>Graduate application example</h3><p>{ready} of {data.requiredTitles.length} example requirements available</p><progress value={ready} max={data.requiredTitles.length}/><ul>{data.requiredTitles.map(t=><li key={t}>{docs.some(d=>d.title===t)?'Available — ':'Missing — '}{t}</li>)}</ul><small>Fictional checklist; not official requirements.</small></section></>}</main></div>;
+
+type Status={initialized:boolean;unlocked:boolean;count:number;limitMiB:number;usedBytes:number};
+type Fields={title:string;category:string;type:string;expiresOn:string;notes:string;relatedIds:string[]};
+type Doc=Fields&{id:string;format:string;extraction:string;size:number;createdAt:string};
+type Detail={document:Doc;text:string};
+type Checklist={name:string;requirements:{type:string;available:boolean}[]};
+const categories=['Education','Identity','Healthcare','Employment','Finance','Purchases','Other'];
+const types=['Transcript','Degree certificate','Resume','Internship certificate','Passport','Identity proof','Insurance policy','Medical bill','Claim form','Receipt','Other'];
+const initialFields:Fields={title:'',category:'',type:'',expiresOn:'',notes:'',relatedIds:[]};
+let capability='';
+async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
+ const r=await fetch('/api'+path,{method,cache:'no-store',headers:{'X-Vault-Token':capability,...(body!==undefined?{'Content-Type':'application/json'}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+ if(!r.ok){let message='Request failed ('+r.status+').';try{const e=await r.json();if(e.error)message=e.error}catch{}throw new Error(message);}
+ if(r.headers.get('Content-Type')?.includes('application/json'))return await r.json();
+ return undefined as T;
+}
+function toBase64(file:File):Promise<string>{return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Could not read file.'));reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file);});}
+function bytes(n:number){return n<1024?n+' B':n<1024**2?(n/1024).toFixed(1)+' KB':(n/1024**2).toFixed(1)+' MB'}
+function expiry(date:string){if(!date)return null;const today=new Date();today.setHours(0,0,0,0);const end=new Date(date+'T00:00:00');return Math.round((end.getTime()-today.getTime())/86400000);}
+function Icon({name,size=20}:{name:string;size?:number}) {
+ const paths:Record<string,React.ReactNode>={
+  vault:<><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="12" cy="12" r="4"/><path d="M12 8v8m-4-4h8M6 21v1m12-1v1"/></>,
+  file:<><path d="M6 2h8l4 4v16H6zM14 2v5h5M9 12h6m-6 4h6"/></>,
+  search:<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>,
+  grid:<><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
+  calendar:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-9 4v3m0 0 2 1"/></>,
+  check:<><rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 10 2 2 4-4m-6 8h8"/></>,
+  settings:<><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></>,
+  lock:<><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></>,
+  plus:<path d="M12 5v14M5 12h14"/>,
+  download:<><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></>,
+  x:<path d="m6 6 12 12M18 6 6 18"/>,
+  arrow:<path d="m9 18 6-6-6-6"/>,
+  shield:<><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m9 12 2 2 4-4"/></>,
+  trash:<><path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/></>,
+  upload:<><path d="M12 16V3m-5 5 5-5 5 5M4 17v4h16v-4"/></>
+ };
+ return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]||paths.file}</svg>;
+}
+function App(){
+ const [status,setStatus]=useState<Status|null>(null);
+ const [docs,setDocs]=useState<Doc[]>([]);
+ const [results,setResults]=useState<Doc[]|null>(null);
+ const [checks,setChecks]=useState<Checklist[]>([]);
+ const [tab,setTab]=useState('Documents');
+ const [search,setSearch]=useState('');
+ const [category,setCategory]=useState('All categories');
+ const [detail,setDetail]=useState<Detail|null>(null);
+ const [modal,setModal]=useState<'import'|'edit'|null>(null);
+ const [fields,setFields]=useState<Fields>(initialFields);
+ const [file,setFile]=useState<File|null>(null);
+ const [extract,setExtract]=useState(false);
+ const [password,setPassword]=useState('');
+ const [confirmPassword,setConfirmPassword]=useState('');
+ const [restoreFile,setRestoreFile]=useState<File|null>(null);
+ const [restoring,setRestoring]=useState(false);
+ const [pending,setPending]=useState(false);
+ const [error,setError]=useState('');
+ const [notice,setNotice]=useState('');
+ const [confirmDelete,setConfirmDelete]=useState(false);
+ const generation=useRef(0);const unlocked=useRef(false);
+ const clear=useCallback(()=>{generation.current++;unlocked.current=false;setDocs([]);setResults(null);setChecks([]);setDetail(null);setModal(null);setFile(null);setFields(initialFields);setSearch('');setCategory('All categories');setConfirmDelete(false);setNotice('');setPassword('');setConfirmPassword('');setRestoreFile(null);setRestoring(false);setTab('Documents');},[]);
+ const refresh=useCallback(async()=>{
+  const epoch=generation.current;
+  const s=await api<Status>('/status');
+  if(epoch!==generation.current)return;
+  setStatus(s);
+  if(!s.unlocked){if(unlocked.current)clear();return;}
+  unlocked.current=true;
+  const [documents,checklists]=await Promise.all([api<Doc[]>('/documents'),api<Checklist[]>('/checklists')]);
+  if(epoch===generation.current&&unlocked.current){setDocs(documents);setChecks(checklists);}
+ },[clear]);
+ useEffect(()=>{let active=true;(async()=>{try{const r=await fetch('/api/bootstrap',{cache:'no-store'});if(!r.ok)throw Error('Cannot connect to local Vault.');capability=(await r.json()).token;if(active)await refresh()}catch(e){if(active)setError((e as Error).message)}})();return()=>{active=false}},[refresh]);
+ useEffect(()=>{if(!status?.unlocked)return;const timer=setInterval(()=>{api<Status>('/status').then(s=>{if(!s.unlocked){clear();setStatus(s);setError('Vault locked after inactivity.')}}).catch(()=>{clear();setStatus(null);setError('Local service disconnected. Reload to reconnect.');})},10000);return()=>clearInterval(timer)},[status?.unlocked,clear]);
+ // Debounced queries use server-side search over encrypted-at-rest extracted text.
+ useEffect(()=>{if(!status?.unlocked||!search.trim()){setResults(null);return;}const epoch=generation.current;let active=true;const timer=setTimeout(()=>{api<Doc[]>('/documents?q='+encodeURIComponent(search.trim())).then(d=>{if(active&&epoch===generation.current)setResults(d)}).catch(()=>{})},250);return()=>{active=false;clearTimeout(timer)}},[search,status?.unlocked,docs]);
+ async function action(task:()=>Promise<void>){if(pending)return;setPending(true);setError('');setNotice('');try{await task()}catch(e){setError((e as Error).message)}finally{setPending(false)}}
+ async function authenticate(e:FormEvent){e.preventDefault();await action(async()=>{if(!status)throw Error('Local service unavailable.');if(!status.initialized&&!restoring&&password!==confirmPassword)throw Error('Passphrases do not match.');
+  if(restoring){if(!restoreFile)throw Error('Select an encrypted backup.');if(restoreFile.size>52*1024*1024)throw Error('Backup too large.');await api('/restore','POST',{password,bytes:await toBase64(restoreFile)});setRestoring(false);setRestoreFile(null);setNotice('Backup restored. Unlock it with its original passphrase.');}
+  else await api(status.initialized?'/unlock':'/create','POST',{password});
+  setPassword('');setConfirmPassword('');await refresh();
+ });}
+ async function lock(){await action(async()=>{clear();try{const s=await api<Status>('/lock','POST',{});setStatus(s)}catch(e){setStatus(null);throw e}})}
+ function openImport(){setFile(null);setFields(initialFields);setExtract(false);setModal('import');setDetail(null);setError('');}
+ function edit(){if(detail){setFields({...detail.document});setModal('edit');setError('');}}
+ function openDetail(id:string){const epoch=generation.current;void action(async()=>{const d=await api<Detail>('/documents/'+id);if(epoch===generation.current){setDetail(d);setConfirmDelete(false)}})}
+ async function save(e:FormEvent){e.preventDefault();await action(async()=>{
+  if(modal==='import'){if(!file)throw Error('Choose a document.');if(file.size>8*1024*1024)throw Error('Maximum file size is 8 MiB.');await api('/documents','POST',{fields:{...fields,title:fields.title.trim()||file.name},bytes:await toBase64(file),extract});}
+  else if(detail)await api('/documents/'+detail.document.id,'PUT',fields);
+  setModal(null);setDetail(null);setFile(null);setFields(initialFields);await refresh();setNotice('Document saved.');
+ });}
+ async function download(path:string,name:string){await action(async()=>{const r=await fetch('/api'+path,{headers:{'X-Vault-Token':capability},cache:'no-store'});if(!r.ok)throw Error('Download failed.');const url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);setNotice(path==='/backup'?'Encrypted backup exported.':'Original exported as plaintext. Keep it safe.')})}
+ const source=results??docs;
+ const filtered=source.filter(d=>(category==='All categories'||d.category===category)&&(tab!=='Expiring'||(expiry(d.expiresOn)!==null&&expiry(d.expiresOn)!<=30)));
+ const expiring=docs.filter(d=>expiry(d.expiresOn)!==null&&expiry(d.expiresOn)!<=30).length;
+ const incomplete=checks.reduce((s,c)=>s+c.requirements.filter(r=>!r.available).length,0);
+ const safeTitle=(s:string)=>s.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,100);
+ if(!status||!status.unlocked)return <div className="auth-page"><div className="auth-hero"><div className="brand"><Icon name="vault" size={33}/>vault<span>.</span></div><div className="auth-heading"><div className="eyebrow">YOUR PERSONAL DOCUMENT SPACE</div><h1>Your life,<br/>in your hands.</h1><p>Organize essential paperwork on your own device. No account. No cloud.</p><div className="privacy-tag"><Icon name="shield"/> Local encrypted storage</div></div><div className="auth-footer">VAULT / 0.2.0 · Experimental open-source MVP</div></div><main className="auth-main"><div className="auth-form"><div className="auth-icon"><Icon name="lock" size={30}/></div><h2>{!status?'Connecting to Vault':restoring?'Restore backup':status.initialized?'Unlock your vault':'Create your vault'}</h2><p>{!status?'Start the local service and open this page again.':restoring?'Choose your encrypted backup and enter its original passphrase.':status.initialized?'Enter the master passphrase to continue.':'Choose a long, unique passphrase. There is no password reset.'}</p>{error&&<div className="alert" role="alert">{error}</div>}{notice&&<div className="notice" role="status">{notice}</div>}{status?<form onSubmit={authenticate}>
+ {restoring&&<label>Encrypted backup<input type="file" required accept=".bin" onChange={e=>setRestoreFile(e.target.files?.[0]??null)}/></label>}
+ <label>Master passphrase<input type="password" autoComplete={status.initialized||restoring?'current-password':'new-password'} required maxLength={256} minLength={!status.initialized&&!restoring?12:1} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your passphrase"/></label>
+ {!status.initialized&&!restoring&&<label>Confirm passphrase<input type="password" autoComplete="new-password" required value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} placeholder="Repeat your passphrase"/></label>}
+ <button className="primary full" disabled={pending}>{pending?'Please wait…':restoring?'Restore encrypted backup':status.initialized?'Unlock vault':'Create vault'} <Icon name="arrow"/></button>
+ {!status.initialized&&<button type="button" className="subtle full" onClick={()=>{setRestoring(!restoring);setPassword('');setConfirmPassword('');setError('')}}>{restoring?'Create a new vault instead':'Restore an existing encrypted backup'}</button>}
+ </form>:<button className="primary" onClick={()=>location.reload()}>Reconnect</button>}<div className="caution"><Icon name="shield" size={18}/> Experimental build. Use synthetic documents only until independent security review.</div></div></main></div>;
+ return <div className="shell"><aside className="sidebar"><div className="brand"><Icon name="vault" size={29}/>vault<span>.</span></div><div className="workspace-label">PERSONAL WORKSPACE</div><nav aria-label="Workspace">{[{name:'Documents',icon:'grid'},{name:'Expiring',icon:'calendar'},{name:'Checklists',icon:'check'},{name:'Settings',icon:'settings'}].map(n=><button key={n.name} className={tab===n.name?'active':''} onClick={()=>{setTab(n.name);setDetail(null);setSearch('');setCategory('All categories')}}><Icon name={n.icon}/>{n.name}{n.name==='Expiring'&&expiring>0&&<span className="nav-count">{expiring}</span>}</button>)}</nav><div className="sidebar-bottom"><div className="local"><span/> Local vault unlocked</div><button className="lock-button" onClick={lock} disabled={pending}><Icon name="lock"/> Lock vault</button><small>Experimental · 0.2.0</small></div></aside><main className="main"><header className="topbar"><div className="breadcrumb">Workspace <Icon name="arrow" size={14}/> {tab}</div><div className="top-controls"><span className="offline"><span/> Local only</span><button className="primary" onClick={openImport} disabled={pending}><Icon name="plus"/> Import document</button></div></header><div className="content"><div className="heading"><div><h1>{tab==='Documents'?'Your documents':tab==='Expiring'?'Expiry tracker':tab}</h1><p>{tab==='Documents'?'Find and organize everything in your vault.':tab==='Expiring'?'Documents expiring in the next 30 days and overdue.':tab==='Checklists'?'Track paperwork for example life events.':'Manage your local vault and encrypted backups.'}</p></div></div>{error&&<div className="alert" role="alert">{error}<button className="icon-btn" onClick={()=>setError('')} aria-label="Dismiss error"><Icon name="x"/></button></div>}{notice&&<div className="notice" role="status">{notice}<button className="icon-btn" onClick={()=>setNotice('')} aria-label="Dismiss message"><Icon name="x"/></button></div>}
+ {(tab==='Documents'||tab==='Expiring')&&<><div className="metrics"><div className="metric"><div><span>Documents</span><strong>{docs.length}</strong></div><Icon name="file" size={24}/></div><div className="metric"><div><span>Needs attention</span><strong>{expiring}</strong></div><Icon name="calendar" size={24}/></div><div className="metric"><div><span>Missing requirements</span><strong>{incomplete}</strong></div><Icon name="check" size={24}/></div></div><section className="table-card"><div className="table-toolbar"><h2>{tab==='Expiring'?'Upcoming & overdue':'All documents'}</h2><div className="search"><Icon name="search" size={18}/><input aria-label="Search documents" placeholder="Search documents or text" value={search} onChange={e=>setSearch(e.target.value)}/></div><select aria-label="Filter category" value={category} onChange={e=>setCategory(e.target.value)}><option>All categories</option>{categories.map(c=><option key={c}>{c}</option>)}</select></div>{filtered.length?<div className="table-scroll"><table><thead><tr><th>Document name</th><th>Category</th><th>Expiry</th><th>Size</th><th></th></tr></thead><tbody>{filtered.map(d=>{const days=expiry(d.expiresOn);return <tr key={d.id}><td><button className="doc-name" onClick={()=>openDetail(d.id)}><div className="file-icon"><Icon name="file" size={23}/><span>{d.format}</span></div><span><strong>{d.title}</strong><small>{d.type}</small></span></button></td><td><span className="category">{d.category}</span></td><td>{days===null?'—':<span className={days<=30?'expiry soon':'expiry'}>{days<0?'Overdue':days===0?'Today':d.expiresOn}</span>}</td><td>{bytes(d.size)}</td><td><button className="icon-btn" aria-label={'Open '+d.title} onClick={()=>openDetail(d.id)}><Icon name="arrow"/></button></td></tr>})}</tbody></table></div>:<div className="empty"><div className="empty-icon"><Icon name="file" size={32}/></div><h3>{docs.length?'No matching documents':'Your vault is empty'}</h3><p>{docs.length?'Try a different search or category.':'Import a fictional PDF, image or text file to get started.'}</p>{!docs.length&&<button className="primary" onClick={openImport}><Icon name="plus"/> Import a document</button>}</div>}<div className="table-footer">{filtered.length} document{filtered.length===1?'':'s'} shown <span>{bytes(status.usedBytes)} / {status.limitMiB} MiB used</span></div></section></>}
+ {tab==='Checklists'&&<div className="check-grid">{checks.map(c=>{const done=c.requirements.filter(r=>r.available).length;return <section className="panel" key={c.name}><h2>{c.name}</h2><p>{done} of {c.requirements.length} document types available</p><progress value={done} max={c.requirements.length}/><ul className="requirements">{c.requirements.map(r=><li key={r.type}><span className={r.available?'checkmark yes':'checkmark'}>{r.available?'✓':'–'}</span>{r.type}<small>{r.available?'Available':'Missing'}</small></li>)}</ul></section>})}<p className="hint">Example templates only. Requirements vary by organization, and a matching file does not prove eligibility.</p></div>}
+ {tab==='Settings'&&<div className="settings-grid"><section className="panel"><Icon name="shield" size={28}/><h2>Encrypted storage</h2><p>Documents and extracted metadata are encrypted together with AES-256-GCM. Argon2id derives the key from your passphrase. The unlocked session auto-locks after five minutes without a document operation.</p><button className="secondary" onClick={lock}><Icon name="lock"/> Lock now</button></section><section className="panel"><Icon name="download" size={28}/><h2>Backup your vault</h2><p>Export an encrypted copy. Restore into an empty Vault using the original passphrase. Keep a separate copy in a safe location.</p><button className="primary" onClick={()=>download('/backup','vault-backup.bin')} disabled={pending}><Icon name="download"/> Export encrypted backup</button></section><section className="panel"><h2>Storage limit</h2><p>{bytes(status.usedBytes)} of {status.limitMiB} MiB of source files. Each document can be up to 8 MiB.</p><progress value={status.usedBytes} max={status.limitMiB*1024*1024}/></section><section className="panel warning-panel"><h2>Prototype limitations</h2><p>Use synthetic data only. The application is not audited. PDF/image extraction uses optional local command-line programs and is deliberately opt-in. Native installer, parser sandbox and recovery-key support are not included.</p></section></div>}
+ <footer className="footer"><Icon name="shield" size={16}/> Your documents stay on this device by default. Experimental build; use fictional data.</footer></div></main>
+ {detail&&<div className="overlay" onClick={()=>{setDetail(null);setConfirmDelete(false)}}><section className="drawer" role="dialog" aria-modal="true" aria-label="Document details" onClick={e=>e.stopPropagation()}><div className="drawer-top"><span className="eyebrow">DOCUMENT DETAILS</span><button className="icon-btn" aria-label="Close details" onClick={()=>setDetail(null)}><Icon name="x"/></button></div><div className="detail-title"><div className="file-icon large"><Icon name="file" size={35}/><span>{detail.document.format}</span></div><div><h2>{detail.document.title}</h2><p>{detail.document.category} · {detail.document.type}</p></div></div><dl><dt>Expiry</dt><dd>{detail.document.expiresOn||'Not set'}</dd><dt>Size</dt><dd>{bytes(detail.document.size)}</dd><dt>Text extraction</dt><dd>{detail.document.extraction}</dd><dt>Notes</dt><dd>{detail.document.notes||'None'}</dd></dl><h3>Related documents</h3><div className="related">{detail.document.relatedIds.length?detail.document.relatedIds.map(id=><button className="secondary" key={id} onClick={()=>openDetail(id)}>{docs.find(d=>d.id===id)?.title??'Document'}</button>):<p>No links yet.</p>}</div><h3>Extracted text</h3><pre className="excerpt">{detail.text||'No extracted text available. Originals are downloaded rather than rendered inside Vault.'}</pre><div className="drawer-actions"><button className="secondary" onClick={edit}>Edit details</button><button className="primary" onClick={()=>download('/documents/'+detail.document.id+'/download',safeTitle(detail.document.title)+'.'+detail.document.format.toLowerCase())}><Icon name="download"/> Export original</button></div><p className="hint">Export creates an unencrypted copy outside Vault.</p>{confirmDelete?<div className="delete-box"><p>Remove this item from the active vault? Existing backups may still contain it.</p><button className="danger" onClick={()=>action(async()=>{await api('/documents/'+detail.document.id,'DELETE');setDetail(null);setConfirmDelete(false);await refresh();setNotice('Document deleted.')})}>Delete document</button><button className="subtle" onClick={()=>setConfirmDelete(false)}>Cancel</button></div>:<button className="danger-text" onClick={()=>setConfirmDelete(true)}><Icon name="trash" size={18}/> Delete document</button>}</section></div>}
+ {modal&&<div className="overlay modal-bg" onClick={()=>{if(!pending)setModal(null)}}><section className="modal" role="dialog" aria-modal="true" aria-label={modal==='import'?'Import document':'Edit document'} onClick={e=>e.stopPropagation()}><div className="drawer-top"><h2>{modal==='import'?'Import document':'Edit document'}</h2><button className="icon-btn" disabled={pending} aria-label="Close form" onClick={()=>setModal(null)}><Icon name="x"/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form onSubmit={save}>{modal==='import'&&<label className="drop"><Icon name="upload" size={26}/><strong>{file?.name??'Choose a fictional document'}</strong><small>PDF, PNG, JPG or TXT · up to 8 MiB</small><input type="file" accept=".pdf,.png,.jpg,.jpeg,.txt" required onChange={e=>{const f=e.target.files?.[0]??null;setFile(f);if(f)setFields(old=>({...old,title:f.name.replace(/\.[^.]+$/,'')}))}}/></label>}<label>Title<input required value={fields.title} maxLength={180} onChange={e=>setFields({...fields,title:e.target.value})}/></label><div className="form-grid"><label>Category<select value={fields.category} onChange={e=>setFields({...fields,category:e.target.value})}><option value="">Auto classify</option>{categories.map(c=><option key={c}>{c}</option>)}</select></label><label>Document type<select value={fields.type} onChange={e=>setFields({...fields,type:e.target.value})}><option value="">Auto classify</option>{types.map(t=><option key={t}>{t}</option>)}</select></label></div><label>Expiry date (optional)<input type="date" value={fields.expiresOn} onChange={e=>setFields({...fields,expiresOn:e.target.value})}/></label><label>Notes<textarea value={fields.notes} maxLength={2000} onChange={e=>setFields({...fields,notes:e.target.value})} rows={3}/></label>{docs.filter(d=>d.id!==detail?.document.id).length>0&&<fieldset><legend>Related documents</legend><div className="links">{docs.filter(d=>d.id!==detail?.document.id).map(d=><label className="checkbox" key={d.id}><input type="checkbox" checked={fields.relatedIds.includes(d.id)} onChange={e=>setFields({...fields,relatedIds:e.target.checked?[...fields.relatedIds,d.id]:fields.relatedIds.filter(id=>id!==d.id)})}/>{d.title}</label>)}</div></fieldset>}{modal==='import'&&<label className="checkbox"><input type="checkbox" checked={extract} onChange={e=>setExtract(e.target.checked)}/> Extract searchable text locally (optional)</label>}<div className="form-actions"><button type="button" className="secondary" onClick={()=>setModal(null)} disabled={pending}>Cancel</button><button className="primary" disabled={pending}>{pending?'Saving…':'Save document'}</button></div></form></section></div>}
+ </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

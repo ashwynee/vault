@@ -1,12 +1,5 @@
-# Tauri feasibility spike
+# Desktop packaging feasibility
 
-Tauri 2 supports platform-specific external executable sidecars: https://v2.tauri.app/develop/sidecar/
+Vault 0.2 currently runs as a loopback-only Spring Boot JAR with a bundled React UI, started via Windows CMD or shell scripts. No native installer is shipped.
 
-A Spring Boot JAR is not itself a native sidecar. Options:
-1. Bundle a Java runtime + JAR with an OS-specific launcher executable, built for each OS/architecture.
-2. Build a GraalVM native executable after checking OCR, reflection and native database bindings.
-3. Use JavaFX if a single JVM package is more practical.
-
-Recommended spike: Windows x64 first, launch and stop a private Java child from Rust, pass an ephemeral capability via stdio if HTTP is used, avoid exposing unrestricted shell or filesystem capabilities to the webview. Prefer framed stdio RPC to avoid a listening network socket. Bundle Tesseract binaries/language data only after verifying licenses and distribution dependencies. Tauri needs Rust and the target's platform build tools/WebView runtime. Verify runtime availability, installer size, startup/shutdown, crash behavior, update signing, offline install/use and permission boundaries.
-
-This folder deliberately contains no untested Tauri configuration or installer. Native packaging remains unvalidated. The browser-based dev UI is a synthetic-only stepping stone.
+Tauri 2 supports platform-specific external binaries (https://v2.tauri.app/develop/sidecar/). A Spring Boot JAR needs a Java runtime plus platform launcher, or an evaluated GraalVM native executable. The preferred native design launches Java as a private child from Rust and uses narrow authenticated IPC; avoid exposing unrestricted shell/filesystem commands to the webview. Test process shutdown, package runtime dependencies, offline install, platform ACLs, signed updates and local parser isolation before distributing. Tauri is feasible in principle, but not implemented or verified in this version.

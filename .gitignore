@@ -13,3 +13,8 @@ vault-data/
 .idea/
 .vscode/
 .DS_Store
+.vault-local/
+vault.bin
+vault.lock
+vault-backup.bin
+.encrypted-*.tmp

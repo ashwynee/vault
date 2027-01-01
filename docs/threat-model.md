@@ -1,22 +1,18 @@
-# Initial threat model
+# Threat model — experimental local MVP
 
-Scope: planned single-user, local-first desktop vault. Prototype processes synthetic metadata only.
+Assets: document bytes, metadata, search text, relationships, password, in-memory key, encrypted backup. User is the owner of an ordinary local computer; active malware, malicious admin and compromised OS/browser are out of scope.
 
-Assets: document bytes, extracted text, search index, metadata, vault keys, master password, backups, and integrity of document relationships.
-
-| Threat | Planned mitigation | Residual risk / verification |
+| Threat | Implemented control | Residual risk |
 |---|---|---|
-| Stolen disk or copied vault | Authenticated encryption; Argon2id; protected key wrapping | Offline password guessing; test with locked vault |
-| Malicious local page calling API | Avoid TCP where possible; capability token, origin/host validation, narrow IPC | Same-user malware, compromised renderer; test origin rebinding and token failures |
-| Corrupt or modified ciphertext | AEAD authentication and format validation | Rollback/replay requires a separate strategy; tamper and truncation tests |
-| Malicious PDF/image | Isolated parsing, limits, deny network, safe rendering | Parser zero-days; fuzz inputs |
-| Plaintext leakage | Encrypt metadata, logs redacted, avoid disk temps; clear previews | OS swap, screenshots, crash dumps; inspect artifacts |
-| Path traversal / overwritten files | Opaque IDs, canonicalized paths, no symlink traversal, atomic writes | Local administrator can modify filesystem; adversarial path tests |
-| Weak password / lost password | Argon2id, password guidance, optional recovery key | No recovery without key; document restore exercises |
-| Compromised dependency or update | Review dependency provenance, lock versions, SBOM, authenticated updates | Supply-chain attacks remain possible |
-| Data loss and interrupted writes | Authenticated backups, atomic commit, recovery | Lost keys or destroyed backups; crash and restore tests |
-| Unauthorized export | Explicit export, clearly warn that exported files may be plaintext | Cannot control copies after export |
+| Stolen disk / copied vault | Argon2id key derivation, AES-256-GCM of full snapshot, fresh salt and nonce | Offline password guessing; weak password fails security |
+| Tampered ciphertext | AEAD authenticates header and contents | Rollback of old valid container not detected |
+| Malicious webpage | Loopback-only bind, strict Host/Origin/Sec-Fetch-Site, ephemeral capability, no CORS, CSP | Other local programs, compromised browser, XSS remain possible |
+| Unattended session | 5-minute inactivity lock, manual lock, UI clears on polling | Short polling delay; JVM memory copies and unlocked OS exposure |
+| Malicious PDFs/images | Import byte/size checks, extraction off by default, optional local commands without shell and with time/output limits, no inline PDF rendering | No OS sandbox; external parsers can have vulnerabilities or leak data |
+| Plaintext leakage | Single encrypted file, no app plaintext temp files, no browser persistence | Original input/export files, OS swap, browser/process memory, crash dumps; external tool behavior |
+| Corrupt writes | Encrypted temp file, forced write, atomic replacement, single process file lock | Power loss/directory metadata and unsupported filesystem behavior |
+| Unauthorized export | Explicit export button, download attachment warning | Copies no longer protected after export |
+| Lost password or device | Encrypted backup and restore into empty vault | Password loss unrecoverable; no recovery key |
+| Compromised updates | Source available, CI, npm lockfile | No signing or professional audit, dependencies must be reviewed |
 
-Out of scope: defending against an administrator or malware controlling an unlocked device, coercion, and guaranteed secure deletion on SSDs. No cloud sync until a separate threat model exists.
-
-Release blockers: encryption/key lifecycle, parser isolation, IPC authentication, encrypted metadata and backup, adversarial tests, dependency review and platform-specific packaging. Do not store real documents before these are addressed.
+Security gates: independent crypto and HTTP review; fuzz input and parser isolation; verify encrypted backups and restore on target OS, harden installer/update, test Windows file ACL and crash behavior, review dependencies. Do not handle genuine sensitive records until those gates pass. Report issues privately per SECURITY.md.

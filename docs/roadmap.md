@@ -1,8 +1,10 @@
-# Four-week MVP plan (160 hours, tentative)
+# Roadmap
 
-1. Foundation: establish vault format and reviewed crypto design; encrypted persistence and lock lifecycle.
-2. Ingestion: isolated offline parsing, encryption of extracted content, indexing and duplicate detection.
-3. Intelligence: advisory checklists, expiry, document links; encrypted backup.
-4. Integration: packaging spike, tests, documentation, dependency/license and threat model review.
+## 0.2 experimental MVP
+Encrypted local snapshot, master passphrase, document import, search, classification, metadata editing, duplicate detection, links, expiry dashboard, example checklists, encrypted backup/restore, local UI, CI and launch scripts.
 
-Public prototype is not a production release. Defer any feature that cannot satisfy its security gates.
+## Next quality milestone
+Backend and integration test confirmation, Windows runtime and browser testing, parser sandbox, security review, supply-chain and license review, better exception handling, automated frontend behavior tests and performance evaluation.
+
+## Future
+Tauri shell with private IPC, encrypted per-document storage and search indexing, version history and rotation, password changes/recovery key, local notifications, scanned PDF OCR, export bundles, user templates and signed native releases. Cloud sync deliberately deferred.

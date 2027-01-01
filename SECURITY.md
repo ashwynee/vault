@@ -1,9 +1,7 @@
 # Security policy
 
-Vault has no production-supported release yet. The prototype is for synthetic data only.
+Vault 0.2 is an experimental MVP, not a production-supported release. Use only synthetic documents until independent review and platform security testing.
 
-Report vulnerabilities privately via GitHub's Security > Report a vulnerability feature if enabled; otherwise request a private reporting channel without posting exploit details, credentials or personal documents publicly. Maintainers should enable private vulnerability reporting before public distribution. Include affected version, reproduction using dummy data, impact and suggested mitigation if available.
+Implemented: authenticated encrypted snapshot, Argon2id, lock, local capability, no mandatory external service, encrypted backup/restore. Not guaranteed: protection against malware or a compromised/unlocked device, secure memory erasure, secure deletion, parser sandbox, password recovery, backup rollback protection, installer integrity, any regulatory compliance.
 
-Do not test against other people's devices. There is no bug bounty. No claim of audit, compliance or production security is made.
-
-Before a real-data release: threat model review, dependency and license audit, cryptographic design review, adversarial parsing tests, backup/restore tests, authorization tests, and review of installer/signing and update security.
+Report vulnerabilities privately through GitHub Security > Report a vulnerability if enabled, or ask for a private reporting channel without posting secrets or exploit details publicly. Include version and fictional reproduction. No bug bounty. Do not test on another person's device.

@@ -1,0 +1,178 @@
+package dev.vault;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.time.*;
+import java.util.*;
+
+@Service
+public class VaultStore implements AutoCloseable {
+    static final int MAX_FILE=8*1024*1024, MAX_TOTAL=32*1024*1024, MAX_CONTAINER=52*1024*1024, MAX_DOCS=200;
+    private static final long IDLE_MS=5*60*1000;
+    private static final Set<String> CATEGORIES=Set.of("Education","Identity","Healthcare","Employment","Finance","Purchases","Other");
+    private static final Set<String> TYPES=Set.of("Transcript","Degree certificate","Resume","Internship certificate","Passport","Identity proof","Insurance policy","Medical bill","Claim form","Receipt","Other");
+    record Entry(String id,String title,String category,String type,String format,String expiresOn,String notes,String text,String extraction,String hash,byte[] data,String createdAt,List<String> relatedIds) {}
+    record Snapshot(List<Entry> documents) {}
+    record Summary(String id,String title,String category,String type,String format,String expiresOn,String notes,String extraction,int size,String createdAt,List<String> relatedIds) {}
+    record Detail(Summary document,String text) {}
+    record Status(boolean initialized,boolean unlocked,int count,int limitMiB,long usedBytes) {}
+    record Fields(String title,String category,String type,String expiresOn,String notes,List<String> relatedIds) {}
+    record Requirement(String type,boolean available) {}
+    record Checklist(String name,List<Requirement> requirements) {}
+    private final Path file;
+    private final ObjectMapper mapper;
+    private final FileChannel lockChannel;
+    private final FileLock processLock;
+    private byte[] key,salt;
+    private List<Entry> docs=List.of();
+    private long lastActivity,nextAttempt;
+    @Autowired
+    public VaultStore(ObjectMapper mapper,@Value("${vault.home:${user.home}/.vault-local}") String home) throws IOException {
+        this(mapper,Path.of(home));
+    }
+    VaultStore(ObjectMapper mapper,Path home) throws IOException {
+        this.mapper=mapper;
+        Files.createDirectories(home);
+        try {Files.setPosixFilePermissions(home,PosixFilePermissions.fromString("rwx------"));}catch(UnsupportedOperationException ignored){}
+        file=home.resolve("vault.bin");
+        lockChannel=FileChannel.open(home.resolve("vault.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
+        FileLock obtained;
+        try { obtained=lockChannel.tryLock(); }catch(Exception e){lockChannel.close();throw new IOException("Vault already open",e);}
+        if(obtained==null){lockChannel.close();throw new IOException("Vault already open");}
+        processLock=obtained;
+    }
+    synchronized Status status(){expire();return new Status(Files.exists(file),key!=null,key==null?0:docs.size(),32,key==null?0:used());}
+    private long used(){return docs.stream().mapToLong(d->d.data.length).sum();}
+    @Scheduled(fixedDelay=15000) synchronized void expire(){if(key!=null&&System.currentTimeMillis()-lastActivity>IDLE_MS)lock();}
+    private void requireUnlocked(){expire();if(key==null)throw new IllegalStateException("Unlock Vault first.");lastActivity=System.currentTimeMillis();}
+    private static char[] password(String pass,boolean newVault){
+        if(pass==null||pass.length()>256||pass.isEmpty()||(newVault&&pass.length()<12))throw new IllegalArgumentException("Use a passphrase of 12–256 characters.");
+        return pass.toCharArray();
+    }
+    synchronized void create(String pass) throws IOException,GeneralSecurityException {
+        if(Files.exists(file)||key!=null)throw new IllegalStateException("Vault already exists.");
+        char[] chars=password(pass,true);byte[] candidate=null;byte[] newSalt=VaultCrypto.random(VaultCrypto.SALT_BYTES);
+        try {candidate=VaultCrypto.derive(chars,newSalt);persist(List.of(),candidate,newSalt);key=candidate;candidate=null;salt=newSalt;docs=List.of();lastActivity=System.currentTimeMillis();}
+        finally {Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);}
+    }
+    synchronized void unlock(String pass) throws IOException,GeneralSecurityException {
+        if(!Files.exists(file))throw new IllegalStateException("Create or restore Vault first.");
+        if(key!=null)throw new IllegalStateException("Vault is already unlocked.");
+        if(System.currentTimeMillis()<nextAttempt)throw new IllegalStateException("Wait a moment before trying again.");
+        nextAttempt=System.currentTimeMillis()+1500;
+        char[] chars=password(pass,false);byte[] candidate=null,plain=null;
+        try {
+            byte[] data=readContainer();byte[] newSalt=VaultCrypto.salt(data);candidate=VaultCrypto.derive(chars,newSalt);
+            plain=VaultCrypto.decrypt(data,candidate);
+            List<Entry> items=parse(plain);
+            docs=items;key=candidate;candidate=null;salt=newSalt;lastActivity=System.currentTimeMillis();nextAttempt=0;
+        } finally {Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);VaultCrypto.wipe(plain);}
+    }
+    private List<Entry> parse(byte[] plain) throws IOException {
+        List<Entry> items=mapper.readValue(plain,Snapshot.class).documents();
+        if(items==null||items.size()>MAX_DOCS||items.stream().anyMatch(d->d==null||d.data==null||d.data.length>MAX_FILE)||items.stream().mapToLong(d->d.data.length).sum()>MAX_TOTAL)throw new IOException("Invalid vault payload");
+        try {
+            Set<String> ids=new HashSet<>();
+            for(Entry e:items){
+                if(!ids.add(UUID.fromString(e.id).toString())||!CATEGORIES.contains(e.category)||!TYPES.contains(e.type)||!Set.of("PDF","PNG","JPG","TXT").contains(e.format)||e.title==null||e.title.length()>180||e.notes==null||e.notes.length()>2000||e.text==null||e.text.length()>DocumentExtractor.TEXT_LIMIT||e.hash==null||!e.hash.matches("[0-9a-f]{64}")||e.extraction==null||e.createdAt==null||e.relatedIds==null||e.relatedIds.size()>30||e.expiresOn==null)throw new IllegalArgumentException();
+                if(!e.expiresOn.isEmpty())LocalDate.parse(e.expiresOn);
+            }
+            for(Entry e:items)if(e.relatedIds.stream().anyMatch(x->x==null||x.equals(e.id)||!ids.contains(x)))throw new IllegalArgumentException();
+        }catch(RuntimeException e){throw new IOException("Invalid vault payload");}
+        return List.copyOf(items);
+    }
+    synchronized void lock(){VaultCrypto.wipe(key);key=null;salt=null;for(Entry e:docs)VaultCrypto.wipe(e.data);docs=List.of();}
+    private byte[] readContainer() throws IOException {long length=Files.size(file);if(length>MAX_CONTAINER||length<32)throw new IOException("Invalid container size");try(var in=Files.newInputStream(file)){byte[] data=in.readNBytes(MAX_CONTAINER+1);if(data.length>MAX_CONTAINER)throw new IOException("Invalid container size");return data;}}
+    private void persist(List<Entry> entries,byte[] encryptionKey,byte[] encryptionSalt) throws IOException,GeneralSecurityException {
+        byte[] plain=mapper.writeValueAsBytes(new Snapshot(entries));
+        try {byte[] encrypted=VaultCrypto.encrypt(plain,encryptionKey,encryptionSalt);if(encrypted.length>MAX_CONTAINER)throw new IllegalArgumentException("Vault capacity reached.");writeAtomic(encrypted);}
+        finally{VaultCrypto.wipe(plain);}
+    }
+    private void writeAtomic(byte[] encrypted) throws IOException {
+        Path tmp=Files.createTempFile(file.getParent(),".encrypted-",".tmp");
+        try {
+            try {Files.setPosixFilePermissions(tmp,PosixFilePermissions.fromString("rw-------"));}catch(UnsupportedOperationException ignored){}
+            try(var channel=FileChannel.open(tmp,StandardOpenOption.WRITE,StandardOpenOption.TRUNCATE_EXISTING)){var buffer=java.nio.ByteBuffer.wrap(encrypted);while(buffer.hasRemaining())channel.write(buffer);channel.force(true);}
+            Files.move(tmp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        }finally{Files.deleteIfExists(tmp);}
+    }
+    private static String field(String value,int limit){String v=value==null?"":value.strip();if(v.length()>limit||v.chars().anyMatch(c->Character.isISOControl(c)&&c!=10&&c!=13&&c!=9))throw new IllegalArgumentException("Invalid document field.");return v;}
+    private Fields normalize(Fields f,String inferred,String id){
+        if(f==null)throw new IllegalArgumentException("Document fields required.");
+        String title=field(f.title,180);if(title.isEmpty())throw new IllegalArgumentException("Title required.");
+        String category=field(f.category,50);String type=field(f.type,50);
+        if(type.isEmpty())type=inferred;
+        if(category.isEmpty())category=category(type);
+        if(!CATEGORIES.contains(category)||!TYPES.contains(type))throw new IllegalArgumentException("Invalid category or document type.");
+        String expires=field(f.expiresOn,10);
+        if(!expires.isEmpty())try{LocalDate.parse(expires);}catch(Exception e){throw new IllegalArgumentException("Invalid expiry date.");}
+        List<String> links=f.relatedIds==null?List.of():f.relatedIds.stream().distinct().toList();
+        if(links.size()>30||links.stream().anyMatch(x->x==null||x.equals(id)||docs.stream().noneMatch(d->d.id.equals(x))))throw new IllegalArgumentException("Invalid document relationship.");
+        return new Fields(title,category,type,expires,field(f.notes,2000),links);
+    }
+    private static String infer(String text) {
+        String t=text.toLowerCase(Locale.ROOT);
+        for(String type:List.of("Internship certificate","Degree certificate","Insurance policy","Medical bill","Claim form","Passport","Transcript","Resume","Identity proof","Receipt"))if(t.contains(type.toLowerCase(Locale.ROOT)))return type;
+        return "Other";
+    }
+    private static String category(String t){return switch(t){case "Transcript","Degree certificate"->"Education";case "Resume","Internship certificate"->"Employment";case "Passport","Identity proof"->"Identity";case "Insurance policy","Claim form","Medical bill"->"Healthcare";case "Receipt"->"Purchases";default->"Other";};}
+    private static Summary summary(Entry e){return new Summary(e.id,e.title,e.category,e.type,e.format,e.expiresOn,e.notes,e.extraction,e.data.length,e.createdAt,e.relatedIds);}
+    synchronized List<Summary> list(String query,String category){requireUnlocked();String q=field(query,200).toLowerCase(Locale.ROOT);String cat=field(category,50);return docs.stream().filter(d->cat.isEmpty()||cat.equals(d.category)).filter(d->(d.title+" "+d.type+" "+d.notes+" "+d.text).toLowerCase(Locale.ROOT).contains(q)).map(VaultStore::summary).toList();}
+    private Entry find(String id){return docs.stream().filter(d->d.id.equals(id)).findFirst().orElseThrow(()->new NoSuchElementException("Document not found."));}
+    synchronized Detail detail(String id){requireUnlocked();Entry e=find(id);return new Detail(summary(e),e.text);}
+    synchronized byte[] download(String id){requireUnlocked();return find(id).data.clone();}
+    synchronized Summary add(Fields fields,byte[] data,boolean extract) throws Exception {
+        requireUnlocked();if(data==null||data.length==0||data.length>MAX_FILE||docs.size()>=MAX_DOCS||used()+data.length>MAX_TOTAL)throw new IllegalArgumentException("File or vault capacity exceeded.");
+        if(fields==null)throw new IllegalArgumentException("Document fields required.");
+        String format=DocumentExtractor.format(data);
+        String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        if(docs.stream().anyMatch(d->d.hash.equals(hash)))throw new IllegalArgumentException("An identical document already exists.");
+        String id=UUID.randomUUID().toString();
+        var extraction=extract?DocumentExtractor.extract(data,format):new DocumentExtractor.Extraction("","skipped");
+        var f=normalize(fields,infer(fields.title+" "+extraction.text()),id);
+        Entry e=new Entry(id,f.title,f.category,f.type,format,f.expiresOn,f.notes,extraction.text(),extraction.state(),hash,data.clone(),Instant.now().toString(),f.relatedIds);
+        var updated=new ArrayList<>(docs);updated.add(e);
+        try{persist(updated,key,salt);docs=List.copyOf(updated);return summary(e);}catch(Exception ex){VaultCrypto.wipe(e.data);throw ex;}
+    }
+    synchronized Summary update(String id,Fields fields) throws Exception {
+        requireUnlocked();Entry old=find(id);var f=normalize(fields,old.type,id);
+        Entry e=new Entry(id,f.title,f.category,f.type,old.format,f.expiresOn,f.notes,old.text,old.extraction,old.hash,old.data,old.createdAt,f.relatedIds);
+        List<Entry> updated=docs.stream().map(d->d.id.equals(id)?e:d).toList();persist(updated,key,salt);docs=updated;return summary(e);
+    }
+    synchronized void delete(String id) throws Exception {
+        requireUnlocked();Entry removed=find(id);
+        List<Entry> updated=docs.stream().filter(d->!d.id.equals(id)).map(d->new Entry(d.id,d.title,d.category,d.type,d.format,d.expiresOn,d.notes,d.text,d.extraction,d.hash,d.data,d.createdAt,d.relatedIds.stream().filter(x->!x.equals(id)).toList())).toList();
+        persist(updated,key,salt);docs=updated;VaultCrypto.wipe(removed.data);
+    }
+    synchronized byte[] backup() throws IOException {requireUnlocked();return readContainer();}
+    synchronized void restore(String pass,byte[] encrypted) throws Exception {
+        if(Files.exists(file)||key!=null)throw new IllegalStateException("Restore is available only into an empty Vault.");
+        if(encrypted==null||encrypted.length>MAX_CONTAINER)throw new IllegalArgumentException("Invalid backup.");
+        if(System.currentTimeMillis()<nextAttempt)throw new IllegalStateException("Wait a moment before trying again.");
+        nextAttempt=System.currentTimeMillis()+1500;
+        char[] chars=password(pass,false);byte[] candidate=null,plain=null;
+        List<Entry> items=null;
+        try{byte[] newSalt=VaultCrypto.salt(encrypted);candidate=VaultCrypto.derive(chars,newSalt);plain=VaultCrypto.decrypt(encrypted,candidate);items=parse(plain);writeAtomic(encrypted);nextAttempt=0;}
+        finally{Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);VaultCrypto.wipe(plain);if(items!=null)items.forEach(d->VaultCrypto.wipe(d.data));}
+    }
+    synchronized List<Checklist> checklists(){
+        requireUnlocked();
+        Map<String,List<String>> templates=new LinkedHashMap<>();
+        templates.put("Graduate application",List.of("Resume","Transcript","Degree certificate","Internship certificate"));
+        templates.put("Study abroad",List.of("Passport","Transcript","Degree certificate"));
+        templates.put("Insurance claim",List.of("Insurance policy","Claim form","Medical bill"));
+        return templates.entrySet().stream().map(t->new Checklist(t.getKey(),t.getValue().stream().map(type->new Requirement(type,docs.stream().anyMatch(d->d.type.equals(type)&&(d.expiresOn.isEmpty()||!LocalDate.parse(d.expiresOn).isBefore(LocalDate.now()))))).toList())).toList();
+    }
+    @PreDestroy public synchronized void close() throws IOException {lock();processLock.release();lockChannel.close();}
+}
