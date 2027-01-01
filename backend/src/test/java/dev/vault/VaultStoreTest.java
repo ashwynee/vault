@@ -55,4 +55,31 @@ class VaultStoreTest {
         assertThrows(IllegalArgumentException.class,()->store.add(new VaultStore.Fields("Bad","","","bad-date","",List.of()),"More fictional data".getBytes(StandardCharsets.UTF_8),false));
     }
  }
+ @Test void newSessionAndMandatoryExtraction() throws Exception {
+    try(var store=new VaultStore(new ObjectMapper(),home.resolve("session"))){
+        store.create("synthetic test passphrase");String first=store.sessionToken();
+        assertTrue(store.validSession(first));assertFalse(store.statusFor(null).unlocked());
+        store.unlock("synthetic test passphrase");String second=store.sessionToken();
+        assertNotEquals(first,second);assertFalse(store.validSession(first));assertTrue(store.validSession(second));
+        var f=new VaultStore.Fields("Test note","Other","Other","","",List.of());
+        var doc=store.add(f,"Synthetic readable text".getBytes(StandardCharsets.UTF_8),false);
+        assertEquals("Synthetic readable text",store.detail(doc.id()).text());
+        assertThrows(IllegalArgumentException.class,()->store.add(f,"   ".getBytes(StandardCharsets.UTF_8),false));
+        assertEquals("Synthetic readable text",store.preview(doc.id(),1).text());
+        store.lock();assertFalse(store.validSession(second));
+    }
+ }
+ @Test void legacySnapshotRemainsReadable() throws Exception {
+    Path dir=home.resolve("legacy");Files.createDirectories(dir);
+    var mapper=new ObjectMapper();
+    var legacy=new VaultStore.Entry(java.util.UUID.randomUUID().toString(),"Legacy fictional note","Other","Other","TXT","","","","skipped","0".repeat(64),"Legacy synthetic text".getBytes(StandardCharsets.UTF_8),"2027-01-01T00:00:00Z",List.of());
+    byte[] salt=VaultCrypto.random(16),key=VaultCrypto.derive("synthetic test passphrase".toCharArray(),salt);
+    Files.write(dir.resolve("vault.bin"),VaultCrypto.encrypt(mapper.writeValueAsBytes(new VaultStore.Snapshot(List.of(legacy))),key,salt));VaultCrypto.wipe(key);
+    try(var store=new VaultStore(mapper,dir)){
+        store.unlock("synthetic test passphrase");
+        assertEquals("skipped",store.detail(legacy.id()).document().extraction());
+        assertEquals("Legacy synthetic text",store.reextract(legacy.id()).text());
+        assertArrayEquals(legacy.data(),store.download(legacy.id()));
+    }
+ }
 }

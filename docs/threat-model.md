@@ -6,9 +6,9 @@ Assets: document bytes, metadata, search text, relationships, password, in-memor
 |---|---|---|
 | Stolen disk / copied vault | Argon2id key derivation, AES-256-GCM of full snapshot, fresh salt and nonce | Offline password guessing; weak password fails security |
 | Tampered ciphertext | AEAD authenticates header and contents | Rollback of old valid container not detected |
-| Malicious webpage | Loopback-only bind, strict Host/Origin/Sec-Fetch-Site, ephemeral capability, no CORS, CSP | Other local programs, compromised browser, XSS remain possible |
-| Unattended session | 5-minute inactivity lock, manual lock, UI clears on polling | Short polling delay; JVM memory copies and unlocked OS exposure |
-| Malicious PDFs/images | Import byte/size checks, extraction off by default, optional local commands without shell and with time/output limits, no inline PDF rendering | No OS sandbox; external parsers can have vulnerabilities or leak data |
+| Malicious webpage | Loopback-only bind, strict Host/Origin/Sec-Fetch-Site, ephemeral process capability plus per-unlock session token, no CORS, restrictive CSP, no-store and same-origin resource policy | Other local programs, compromised browser, XSS remain possible |
+| Unattended session | 5-minute inactivity lock, manual lock, best-effort tab-close lock, earlier sessions revoked on new unlock, UI clears on authorization failure/polling | Short polling delay; JVM memory copies and unlocked OS exposure |
+| Malicious PDFs/images | Mandatory extraction, bounded child JVM parsing, PNG raster previews; optional local Tesseract without shell, time/output limits; no original PDF embedding | No OS sandbox; external parsers can have vulnerabilities or leak data |
 | Plaintext leakage | Single encrypted file, no app plaintext temp files, no browser persistence | Original input/export files, OS swap, browser/process memory, crash dumps; external tool behavior |
 | Corrupt writes | Encrypted temp file, forced write, atomic replacement, single process file lock | Power loss/directory metadata and unsupported filesystem behavior |
 | Unauthorized export | Explicit export button, download attachment warning | Copies no longer protected after export |

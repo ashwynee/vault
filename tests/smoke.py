@@ -3,6 +3,7 @@ from pathlib import Path
 import base64
 import json
 import socket
+import shutil
 import subprocess
 import tempfile
 import time
@@ -10,16 +11,20 @@ import urllib.request
 import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
-JAR = ROOT / 'backend/target/vault-api-0.2.0-SNAPSHOT.jar'
+JAR = ROOT / 'backend/target/vault-api-0.3.0-SNAPSHOT.jar'
 BASE = 'http://127.0.0.1:8765'
 PASSWORD = 'fictional test passphrase only'
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+SESSION = ""
 PAYLOAD = (ROOT / 'samples/synthetic-transcript.txt').read_bytes()
 
-def request(path, token=None, method='GET', body=None, expected=200, headers=None):
+def request(path, token=None, method='GET', body=None, expected=200, headers=None, session=None):
     h = dict(headers or {})
     if token:
         h['X-Vault-Token'] = token
+    effective = SESSION if session is None else session
+    if effective:
+        h['X-Vault-Session'] = effective
     data = None
     if body is not None:
         h['Content-Type'] = 'application/json'
@@ -56,7 +61,19 @@ def stop(proc):
         proc.kill()
         proc.wait()
 
+def synthetic_pdf():
+    stream=b'BT /F1 16 Tf 40 100 Td (Fictional preview test) Tj ET'
+    objs=[b'<< /Type /Catalog /Pages 2 0 R >>',b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 160] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',b'<< /Length '+str(len(stream)).encode()+b' >>\nstream\n'+stream+b'\nendstream']
+    out=bytearray(b'%PDF-1.4\n');offsets=[0]
+    for i, obj in enumerate(objs,1):
+        offsets.append(len(out));out+=str(i).encode()+b' 0 obj\n'+obj+b'\nendobj\n'
+    xref=len(out);out+=b'xref\n0 6\n0000000000 65535 f \n'
+    for offset in offsets[1:]: out+=f'{offset:010d} 00000 n \n'.encode()
+    out+=b'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+str(xref).encode()+b'\n%%EOF\n'
+    return bytes(out)
+
 def main():
+    global SESSION
     assert JAR.is_file(), 'Build the JAR before testing.'
     with socket.socket() as candidate:
         candidate.bind(('127.0.0.1',8765))
@@ -68,30 +85,53 @@ def main():
             request('/api/status', expected=403)
             request('/api/bootstrap', expected=403, headers={'Origin':'https://example.invalid'})
             assert not request('/api/status', token)['initialized']
-            request('/api/create', token, 'POST', {'password':PASSWORD})
-            body = {'fields':{'title':'Fictional transcript','category':'','type':'','expiresOn':'','notes':'Synthetic note','relatedIds':[]},'bytes':base64.b64encode(PAYLOAD).decode(),'extract':True}
+            SESSION=request('/api/create', token, 'POST', {'password':PASSWORD})['session']
+            assert not request('/api/status',token,session='')['unlocked']
+            request('/api/documents',token,expected=401,session='')
+            body = {'fields':{'title':'Fictional transcript','category':'','type':'','expiresOn':'','notes':'Synthetic note','relatedIds':[]},'bytes':base64.b64encode(PAYLOAD).decode(),'extract':False}
             doc = request('/api/documents', token, 'POST', body)
             assert doc['category']=='Education' and doc['type']=='Transcript'
             ident = doc['id']
             request('/api/documents', token, 'POST', body, expected=400)
             assert len(request('/api/documents?q=fictional', token))==1
             assert request(f'/api/documents/{ident}/download', token)==PAYLOAD
+            assert 'FICTIONAL' in request(f'/api/documents/{ident}/preview',token)['text']
+            pdfbody={**body,'fields':{**body['fields'],'title':'Fictional PDF'},'bytes':base64.b64encode(synthetic_pdf()).decode()}
+            pdf=request('/api/documents',token,'POST',pdfbody)
+            png=request(f"/api/documents/{pdf['id']}/preview",token)
+            assert png['pages']==1 and png['mime']=='image/png' and base64.b64decode(png['image']).startswith(b'\x89PNG')
+            assert 'Fictional preview test' in request(f"/api/documents/{pdf['id']}",token)['text']
+            if shutil.which('tesseract'):
+                imagebody={**body,'fields':{**body['fields'],'title':'Fictional image'},'bytes':png['image']}
+                image=request('/api/documents',token,'POST',imagebody)
+                assert 'fictional' in request(f"/api/documents/{image['id']}",token)['text'].lower()
+                assert request(f"/api/documents/{image['id']}/preview",token)['mime']=='image/png'
+                request(f"/api/documents/{image['id']}",token,'DELETE')
+            request(f"/api/documents/{pdf['id']}",token,'DELETE')
+            blank={**body,'bytes':base64.b64encode(b'   ').decode()}
+            request('/api/documents',token,'POST',blank,expected=400)
+            old=SESSION
+            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD})['session']
+            assert old!=SESSION
+            request('/api/documents',token,expected=401,session=old)
+
             check = request('/api/checklists', token)
             assert any(r['type']=='Transcript' and r['available'] for r in check[0]['requirements'])
             backup=request('/api/backup', token)
             assert backup == (home/'vault.bin').read_bytes()
             assert PAYLOAD not in backup and b'Fictional transcript' not in backup
             request('/api/lock',token,'POST',{})
-            request('/api/documents',token,expected=409)
-            request('/api/unlock',token,'POST',{'password':PASSWORD})
+            request('/api/documents',token,expected=401)
+            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD})['session']
             assert request(f'/api/documents/{ident}/download',token)==PAYLOAD
         finally:
             stop(proc)
+        SESSION=''
         proc, token = start(Path(temp)/'second')
         try:
             restored=request('/api/restore',token,'POST',{'password':PASSWORD,'bytes':base64.b64encode(backup).decode()})
             assert restored['initialized'] and not restored['unlocked']
-            request('/api/unlock',token,'POST',{'password':PASSWORD})
+            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD})['session']
             assert request(f'/api/documents/{ident}/download',token)==PAYLOAD
             request(f'/api/documents/{ident}',token,'DELETE')
             assert request('/api/status',token)['count']==0

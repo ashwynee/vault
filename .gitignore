@@ -18,3 +18,4 @@ vault.bin
 vault.lock
 vault-backup.bin
 .encrypted-*.tmp
+__pycache__/

@@ -35,6 +35,8 @@ public class VaultStore implements AutoCloseable {
     private final FileChannel lockChannel;
     private final FileLock processLock;
     private byte[] key,salt;
+    private String sessionToken;
+    private int failedAttempts;
     private List<Entry> docs=List.of();
     private long lastActivity,nextAttempt;
     @Autowired
@@ -53,6 +55,11 @@ public class VaultStore implements AutoCloseable {
         processLock=obtained;
     }
     synchronized Status status(){expire();return new Status(Files.exists(file),key!=null,key==null?0:docs.size(),32,key==null?0:used());}
+    synchronized boolean validSession(String supplied){expire();return key!=null&&sessionToken!=null&&supplied!=null&&MessageDigest.isEqual(sessionToken.getBytes(java.nio.charset.StandardCharsets.US_ASCII),supplied.getBytes(java.nio.charset.StandardCharsets.US_ASCII));}
+    synchronized String sessionToken(){return sessionToken;}
+    synchronized Status statusFor(String supplied){if(validSession(supplied))return status();return new Status(Files.exists(file),false,0,32,0);}
+    private void newSession(){sessionToken=Base64.getUrlEncoder().withoutPadding().encodeToString(VaultCrypto.random(32));lastActivity=System.currentTimeMillis();nextAttempt=0;failedAttempts=0;}
+    private void checkAttempt(){if(System.currentTimeMillis()<nextAttempt)throw new IllegalStateException("Wait before trying again.");nextAttempt=System.currentTimeMillis()+Math.min(30_000L,1500L*(++failedAttempts));}
     private long used(){return docs.stream().mapToLong(d->d.data.length).sum();}
     @Scheduled(fixedDelay=15000) synchronized void expire(){if(key!=null&&System.currentTimeMillis()-lastActivity>IDLE_MS)lock();}
     private void requireUnlocked(){expire();if(key==null)throw new IllegalStateException("Unlock Vault first.");lastActivity=System.currentTimeMillis();}
@@ -63,20 +70,23 @@ public class VaultStore implements AutoCloseable {
     synchronized void create(String pass) throws IOException,GeneralSecurityException {
         if(Files.exists(file)||key!=null)throw new IllegalStateException("Vault already exists.");
         char[] chars=password(pass,true);byte[] candidate=null;byte[] newSalt=VaultCrypto.random(VaultCrypto.SALT_BYTES);
-        try {candidate=VaultCrypto.derive(chars,newSalt);persist(List.of(),candidate,newSalt);key=candidate;candidate=null;salt=newSalt;docs=List.of();lastActivity=System.currentTimeMillis();}
+        try {candidate=VaultCrypto.derive(chars,newSalt);persist(List.of(),candidate,newSalt);key=candidate;candidate=null;salt=newSalt;docs=List.of();newSession();}
         finally {Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);}
     }
     synchronized void unlock(String pass) throws IOException,GeneralSecurityException {
         if(!Files.exists(file))throw new IllegalStateException("Create or restore Vault first.");
-        if(key!=null)throw new IllegalStateException("Vault is already unlocked.");
-        if(System.currentTimeMillis()<nextAttempt)throw new IllegalStateException("Wait a moment before trying again.");
-        nextAttempt=System.currentTimeMillis()+1500;
+        expire();checkAttempt();
         char[] chars=password(pass,false);byte[] candidate=null,plain=null;
         try {
+            if(key!=null){
+                candidate=VaultCrypto.derive(chars,salt);
+                if(!MessageDigest.isEqual(candidate,key))throw new GeneralSecurityException("Invalid passphrase");
+                newSession();return;
+            }
             byte[] data=readContainer();byte[] newSalt=VaultCrypto.salt(data);candidate=VaultCrypto.derive(chars,newSalt);
             plain=VaultCrypto.decrypt(data,candidate);
             List<Entry> items=parse(plain);
-            docs=items;key=candidate;candidate=null;salt=newSalt;lastActivity=System.currentTimeMillis();nextAttempt=0;
+            docs=items;key=candidate;candidate=null;salt=newSalt;newSession();
         } finally {Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);VaultCrypto.wipe(plain);}
     }
     private List<Entry> parse(byte[] plain) throws IOException {
@@ -92,7 +102,7 @@ public class VaultStore implements AutoCloseable {
         }catch(RuntimeException e){throw new IOException("Invalid vault payload");}
         return List.copyOf(items);
     }
-    synchronized void lock(){VaultCrypto.wipe(key);key=null;salt=null;for(Entry e:docs)VaultCrypto.wipe(e.data);docs=List.of();}
+    synchronized void lock(){VaultCrypto.wipe(key);key=null;salt=null;sessionToken=null;for(Entry e:docs)VaultCrypto.wipe(e.data);docs=List.of();}
     private byte[] readContainer() throws IOException {long length=Files.size(file);if(length>MAX_CONTAINER||length<32)throw new IOException("Invalid container size");try(var in=Files.newInputStream(file)){byte[] data=in.readNBytes(MAX_CONTAINER+1);if(data.length>MAX_CONTAINER)throw new IOException("Invalid container size");return data;}}
     private void persist(List<Entry> entries,byte[] encryptionKey,byte[] encryptionSalt) throws IOException,GeneralSecurityException {
         byte[] plain=mapper.writeValueAsBytes(new Snapshot(entries));
@@ -139,11 +149,17 @@ public class VaultStore implements AutoCloseable {
         String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
         if(docs.stream().anyMatch(d->d.hash.equals(hash)))throw new IllegalArgumentException("An identical document already exists.");
         String id=UUID.randomUUID().toString();
-        var extraction=extract?DocumentExtractor.extract(data,format):new DocumentExtractor.Extraction("","skipped");
+        var extraction=DocumentExtractor.extract(data,format);
         var f=normalize(fields,infer(fields.title+" "+extraction.text()),id);
         Entry e=new Entry(id,f.title,f.category,f.type,format,f.expiresOn,f.notes,extraction.text(),extraction.state(),hash,data.clone(),Instant.now().toString(),f.relatedIds);
         var updated=new ArrayList<>(docs);updated.add(e);
         try{persist(updated,key,salt);docs=List.copyOf(updated);return summary(e);}catch(Exception ex){VaultCrypto.wipe(e.data);throw ex;}
+    }
+    synchronized DocumentExtractor.Preview preview(String id,int page){requireUnlocked();Entry e=find(id);return DocumentExtractor.preview(e.data,e.format,page);}
+    synchronized Detail reextract(String id)throws Exception{
+        requireUnlocked();Entry old=find(id);var ex=DocumentExtractor.extract(old.data,old.format);
+        Entry e=new Entry(old.id,old.title,old.category,old.type,old.format,old.expiresOn,old.notes,ex.text(),ex.state(),old.hash,old.data,old.createdAt,old.relatedIds);
+        List<Entry> updated=docs.stream().map(d->d.id.equals(id)?e:d).toList();persist(updated,key,salt);docs=updated;return new Detail(summary(e),e.text);
     }
     synchronized Summary update(String id,Fields fields) throws Exception {
         requireUnlocked();Entry old=find(id);var f=normalize(fields,old.type,id);
@@ -159,11 +175,10 @@ public class VaultStore implements AutoCloseable {
     synchronized void restore(String pass,byte[] encrypted) throws Exception {
         if(Files.exists(file)||key!=null)throw new IllegalStateException("Restore is available only into an empty Vault.");
         if(encrypted==null||encrypted.length>MAX_CONTAINER)throw new IllegalArgumentException("Invalid backup.");
-        if(System.currentTimeMillis()<nextAttempt)throw new IllegalStateException("Wait a moment before trying again.");
-        nextAttempt=System.currentTimeMillis()+1500;
+        checkAttempt();
         char[] chars=password(pass,false);byte[] candidate=null,plain=null;
         List<Entry> items=null;
-        try{byte[] newSalt=VaultCrypto.salt(encrypted);candidate=VaultCrypto.derive(chars,newSalt);plain=VaultCrypto.decrypt(encrypted,candidate);items=parse(plain);writeAtomic(encrypted);nextAttempt=0;}
+        try{byte[] newSalt=VaultCrypto.salt(encrypted);candidate=VaultCrypto.derive(chars,newSalt);plain=VaultCrypto.decrypt(encrypted,candidate);items=parse(plain);writeAtomic(encrypted);nextAttempt=0;failedAttempts=0;}
         finally{Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);VaultCrypto.wipe(plain);if(items!=null)items.forEach(d->VaultCrypto.wipe(d.data));}
     }
     synchronized List<Checklist> checklists(){
