@@ -35,7 +35,7 @@ final class DocumentExtractor {
     private static Result run(byte[] data,int limit,int seconds,String... args){
         Process process=null;ExecutorService pool=Executors.newVirtualThreadPerTaskExecutor();
         try{
-            var builder=new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD);
+            var builder=new ProcessBuilder(args).redirectError(Boolean.getBoolean("vault.test.worker-logs")?ProcessBuilder.Redirect.INHERIT:ProcessBuilder.Redirect.DISCARD);
             if(Boolean.getBoolean("vault.packaged")&&Path.of(args[0]).getFileName().toString().equalsIgnoreCase("tesseract.exe")){
                 Path bin=Path.of(args[0]).getParent();builder.directory(bin.toFile());
                 builder.environment().put("PATH",bin+File.pathSeparator+Path.of(System.getenv("SystemRoot"),"System32"));
@@ -66,7 +66,7 @@ final class DocumentExtractor {
             return new Preview(1,1,"text/plain",t.substring(0,Math.min(100_000,t.length())),null);
         }
         if(!format.equals("PDF")&&page!=1)throw new IllegalArgumentException("Invalid preview page.");
-        Result r=run(data,PREVIEW_LIMIT+4,20,worker(format.equals("PDF")?"pdf":"image",page));
+        Result r=run(data,PREVIEW_LIMIT+4,60,worker(format.equals("PDF")?"pdf":"image",page));
         if(r.error!=null||r.bytes.length<12)throw new IllegalArgumentException("Preview could not be rendered safely. The file may be damaged or exceed preview limits.");
         try(var input=new DataInputStream(new ByteArrayInputStream(r.bytes))){
             int pages=input.readInt();byte[] png=input.readAllBytes();
@@ -88,7 +88,7 @@ final class DocumentExtractor {
         return new String[]{binary.toString(),"stdin","stdout","--tessdata-dir",data.toString(),"-l","eng"};
     }
     private static String ocr(byte[] png){
-        Result r=run(png,TEXT_LIMIT*4+16,20,ocrCommand());
+        Result r=run(png,TEXT_LIMIT*4+16,45,ocrCommand());
         if("unavailable".equals(r.error))throw new IllegalArgumentException("OCR is required. Install Tesseract with English language data and add it to PATH.");
         if(r.error!=null)throw new IllegalArgumentException("Text extraction failed or exceeded its time limit. Try a smaller, clearer document.");
         try{return new String(r.bytes,StandardCharsets.UTF_8);}finally{VaultCrypto.wipe(r.bytes);}
@@ -99,7 +99,7 @@ final class DocumentExtractor {
             var p=preview(data,format,1);
             try{return capped(ocr(p.image),false,"OCR extracted");}finally{VaultCrypto.wipe(p.image);}
         }
-        Result r=run(data,TEXT_LIMIT*4+5,20,worker("text",1));
+        Result r=run(data,TEXT_LIMIT*4+5,60,worker("text",1));
         if(r.error!=null||r.bytes.length<5)throw new IllegalArgumentException("PDF extraction failed. Use an unencrypted PDF with valid pages, within the limits.");
         int pages;boolean partial;String text;
         try(var in=new DataInputStream(new ByteArrayInputStream(r.bytes))){
@@ -115,7 +115,7 @@ final class DocumentExtractor {
         return capped(result.toString(),pages>3,"OCR extracted");
     }
     static byte[] convert(byte[] data,DocumentConverter.Options o){
-        Result r=run(data,o.maxBytes(),30,worker("convert",1,o.format(),""+o.width(),""+o.height(),""+o.minBytes(),""+o.maxBytes(),""+o.page()));
+        Result r=run(data,o.maxBytes(),90,worker("convert",1,o.format(),""+o.width(),""+o.height(),""+o.minBytes(),""+o.maxBytes(),""+o.page()));
         if(r.error!=null||r.bytes.length<o.minBytes()||r.bytes.length>o.maxBytes()||!format(r.bytes).equals(o.format()))
             throw new IllegalArgumentException("Cannot meet the requested size or format safely. Try a wider size range, smaller dimensions, JPG, or a shorter PDF.");
         return r.bytes;

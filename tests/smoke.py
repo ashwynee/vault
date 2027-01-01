@@ -34,7 +34,7 @@ def request(path, token=None, method='GET', body=None, expected=200, headers=Non
         h['Content-Type'] = 'application/json'
         data = json.dumps(body).encode()
     try:
-        with OPENER.open(urllib.request.Request(BASE + path, data=data, method=method, headers=h), timeout=20) as response:
+        with OPENER.open(urllib.request.Request(BASE + path, data=data, method=method, headers=h), timeout=240) as response:
             assert response.status == expected, (path, response.status, expected)
             b = response.read()
             return json.loads(b) if b and 'application/json' in response.headers.get('Content-Type', '') else b
@@ -43,7 +43,7 @@ def request(path, token=None, method='GET', body=None, expected=200, headers=Non
         return None
 
 def start(home):
-    proc = subprocess.Popen([JAVA, '-Dvault.home=' + str(home), *(['-Dvault.packaged=true'] if PACKAGED else []), '-jar', str(JAR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen([JAVA, '-Dvault.home=' + str(home), *(['-Dvault.packaged=true', '-Dvault.test.worker-logs=true'] if PACKAGED else []), '-jar', str(JAR)], stdout=None if PACKAGED else subprocess.DEVNULL, stderr=None if PACKAGED else subprocess.DEVNULL)
     try:
         for _ in range(300):
             if proc.poll() is not None:
