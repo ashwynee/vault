@@ -22,14 +22,14 @@ final class DocumentExtractor {
         } catch(java.nio.charset.CharacterCodingException ignored) {}
         throw new IllegalArgumentException("Supported files: PDF, PNG, JPG and UTF-8 text.");
     }
-    private static String[] worker(String mode,int page){
+    static String[] worker(String mode,int page,String... extra){
         String cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
         String java=Path.of(System.getProperty("java.home"),"bin",System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("windows")?"java.exe":"java").toString();
         List<String> args=new ArrayList<>(List.of(java,"-Xmx192m","-Djava.awt.headless=true"));
         if(!cp.contains(File.pathSeparator)&&cp.endsWith(".jar")){
             args.add("-Dloader.main=dev.vault.DocumentWorker");args.addAll(List.of("-cp",cp,"org.springframework.boot.loader.launch.PropertiesLauncher"));
         }else args.addAll(List.of("-cp",cp,"dev.vault.DocumentWorker"));
-        args.add(mode);args.add(Integer.toString(page));return args.toArray(String[]::new);
+        args.add(mode);args.add(Integer.toString(page));args.addAll(List.of(extra));return args.toArray(String[]::new);
     }
     private static Result run(byte[] data,int limit,int seconds,String... args){
         Process process=null;ExecutorService pool=Executors.newVirtualThreadPerTaskExecutor();
@@ -94,6 +94,17 @@ final class DocumentExtractor {
             try{String recognized=ocr(p.image);if(!recognized.isBlank())result.append(recognized).append('\n');}finally{VaultCrypto.wipe(p.image);}
         }
         return capped(result.toString(),pages>3,"OCR extracted");
+    }
+    static byte[] convert(byte[] data,DocumentConverter.Options o){
+        Result r=run(data,o.maxBytes(),30,worker("convert",1,o.format(),""+o.width(),""+o.height(),""+o.minBytes(),""+o.maxBytes(),""+o.page()));
+        if(r.error!=null||r.bytes.length<o.minBytes()||r.bytes.length>o.maxBytes()||!format(r.bytes).equals(o.format()))
+            throw new IllegalArgumentException("Cannot meet the requested size or format safely. Try a wider size range, smaller dimensions, JPG, or a shorter PDF.");
+        return r.bytes;
+    }
+    static String fetchPage(String url){
+        var r=run(url.getBytes(StandardCharsets.UTF_8),100_000,15,worker("website",1));
+        if(r.error!=null)throw new IllegalArgumentException("Website could not be read. Use a public HTTPS page or paste the requirements text instead.");
+        return new String(r.bytes,StandardCharsets.UTF_8);
     }
     private DocumentExtractor(){}
 }

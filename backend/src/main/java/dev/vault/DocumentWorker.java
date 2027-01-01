@@ -23,7 +23,12 @@ public final class DocumentWorker {
         byte[] input=System.in.readNBytes(MAX_INPUT+1);
         if(input.length==0||input.length>MAX_INPUT)throw new IOException("Input limit");
         try {
-            if(args[0].equals("image")){
+            if(args[0].equals("website")){
+                PROTOCOL.write(ApplicationRequirements.fetch(new String(input,StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8));PROTOCOL.flush();
+            }else if(args[0].equals("convert")){
+                var options=new DocumentConverter.Options(args[2],Integer.parseInt(args[3]),Integer.parseInt(args[4]),Integer.parseInt(args[5]),Integer.parseInt(args[6]),Integer.parseInt(args[7]));
+                byte[] converted=DocumentConverter.convert(input,options);PROTOCOL.write(converted);PROTOCOL.flush();java.util.Arrays.fill(converted,(byte)0);
+            }else if(args[0].equals("image")){
                 emit(1,rasterImage(input));
             }else try(PDDocument pdf=Loader.loadPDF(input)){
                 int pages=pdf.getNumberOfPages();
@@ -51,7 +56,7 @@ public final class DocumentWorker {
             }
         } finally {java.util.Arrays.fill(input,(byte)0);}
     }
-    private static BufferedImage rasterImage(byte[] input)throws IOException{
+    static BufferedImage rasterImage(byte[] input)throws IOException{
         try(ImageInputStream stream=ImageIO.createImageInputStream(new ByteArrayInputStream(input))){
             var readers=ImageIO.getImageReaders(stream);
             if(!readers.hasNext())throw new IOException("Invalid image");

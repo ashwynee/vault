@@ -19,7 +19,7 @@ start-vault.cmd
 
 Open **http://127.0.0.1:8765** when Spring Boot finishes starting. After building once, run only `start-vault.cmd` to start offline. Stop the server with Ctrl+C. On Linux/macOS use `sh build.sh` and `sh start-vault.sh`.
 
-**Upgrading from 0.2 or 0.3:** export an encrypted backup first, stop the running server with Ctrl+C, then run:
+**Upgrading from an earlier release:** export an encrypted backup first, stop the running server with Ctrl+C, then run:
 
 ```cmd
 git pull --ff-only origin main
@@ -27,7 +27,7 @@ build.cmd
 start-vault.cmd
 ```
 
-Check that the launcher reports v0.4.0 and refresh the browser (Ctrl+F5). Existing password-only vaults unlock as before. In Settings, enable key file protection to migrate the existing encrypted container; first save the generated key file separately (preferably on a removable drive), select it and re-enter your current passphrase. Test locking and unlocking with both factors, then export a new encrypted backup. Old backups remain password-only and should be protected accordingly. Do not delete the original data or backup during migration.
+Check that the launcher reports v0.5.0 and refresh the browser (Ctrl+F5). Existing password-only vaults unlock as before. In Settings, enable key file protection to migrate the existing encrypted container; first save the generated key file separately (preferably on a removable drive), select it and re-enter your current passphrase. Test locking and unlocking with both factors, then export a new encrypted backup. Old backups remain password-only and should be protected accordingly. Do not delete the original data or backup during migration.
 
 The app serves its built React UI and API from the same loopback origin. Do not expose its port to a network or host it on the internet. The Vite-only dev server is not a supported path for the real vault.
 
@@ -41,6 +41,14 @@ The app serves its built React UI and API from the same loopback origin. Do not 
 - Mandatory local text extraction: TXT is built in; PDFBox extracts PDF text in a bounded child JVM (first 20 pages). Images and scanned PDFs use Tesseract English OCR on PATH (scanned PDFs: first three pages). New imports with no readable text or extraction failure are rejected. Existing documents remain accessible and can use Extract again. Text is capped.
 - In-app text, image and paginated PDF previews; image/PDF pages are rasterized in a bounded headless child JVM, never rendered as the original PDF. Expand preview without exporting.
 - Expiry dashboard, example checklists, original file export, encrypted backup export and restore to an empty vault
+- **Applications:** paste a public HTTPS application URL and explicitly read its HTML/text, or paste requirements text offline. Review rule-based suggested documents and edit formats, size ranges and dimensions; manually add any missing items. Saved application checklists are encrypted in the vault. Suggested matches use types, titles and tags and omit expired documents; they are not eligibility or acceptance checks.
+- **Convert / resize for upload:** locally prepare JPG, PNG or PDF copies of stored images/PDFs or temporary input files up to 8 MiB. Set minimum/maximum KB (1 KB = 1,000 bytes), exact image dimensions (up to 1600 × 1600 px with white padding to preserve content), and PDF page for image conversion. Select a matching document in an application checklist to prefill the settings. A copy is only exported if its format and byte range can be met; original is unchanged. TXT only supports TXT export.
+
+**Application preparation limitations:** importing still requires readable text. Use temporary conversion for photos/signatures without text; input is not added to Vault. Converted downloads are plaintext. PDF compression rasterizes up to 20 pages, removing selectable text, signatures, forms and links; inspect the output before submitting. Conversion cannot guarantee every requested range, visual quality, exact paper size or site acceptance. Vault does not upload files or submit applications.
+
+Public link reading is the only new online feature, invoked explicitly. It sends the URL to the public site, not documents, cookies or credentials. Do not enter private/token-bearing URLs. It supports static public HTTPS HTML/text, public IPv4, bounded responses and redirects; JavaScript-only, login-protected, PDF instructions and blocked pages require pasting requirements text. Local suggestions recognize common document terms and size patterns and may be incomplete or wrong. No AI API or paid service. Verify the actual application requirements.
+
+Existing vaults and backups from older releases remain readable. After saving changes in v0.5, older versions may not understand the new checklist metadata; keep a pre-upgrade backup and do not downgrade the active container.
 
 Import `samples/synthetic-transcript.txt` or `samples/synthetic-internship.txt` first. Originals exported from Vault are plaintext; source files remain untouched.
 

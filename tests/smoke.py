@@ -11,7 +11,7 @@ import urllib.request
 import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
-JAR = ROOT / 'backend/target/vault-api-0.4.0-SNAPSHOT.jar'
+JAR = ROOT / 'backend/target/vault-api-0.5.0-SNAPSHOT.jar'
 BASE = 'http://127.0.0.1:8765'
 PASSWORD = 'fictional test passphrase only'
 KEYFILE = base64.b64encode(bytes(range(32))).decode()
@@ -103,6 +103,20 @@ def main():
             png=request(f"/api/documents/{pdf['id']}/preview",token)
             assert png['pages']==1 and png['mime']=='image/png' and base64.b64decode(png['image']).startswith(b'\x89PNG')
             assert 'Fictional preview test' in request(f"/api/documents/{pdf['id']}",token)['text']
+            conversion={'format':'JPG','width':200,'height':230,'minBytes':0,'maxBytes':50000,'page':1}
+            converted=request(f"/api/documents/{pdf['id']}/convert",token,'POST',conversion)
+            assert converted.startswith(b'\xff\xd8') and len(converted)<=50000
+            temporary=request('/api/convert-file',token,'POST',{'bytes':png['image'],'options':conversion})
+            assert temporary.startswith(b'\xff\xd8') and len(temporary)<=50000
+            request(f"/api/documents/{pdf['id']}/convert",token,'POST',{**conversion,'maxBytes':10},expected=400)
+            request('/api/applications/analyze',token,'POST',{'url':'https://127.0.0.1/'},expected=400)
+            suggestions=request('/api/applications/analyze',token,'POST',{'text':'Transcript PDF max 200 KB\nPhoto JPG 20-50 KB 200 x 230 pixels'})
+            assert len(suggestions)==2 and suggestions[0]['maxKb']==200 and suggestions[1]['width']==200
+            application=request('/api/applications',token,'POST',{'name':'Synthetic vacancy','url':'https://example.com/apply','items':suggestions})
+            saved=request('/api/applications',token)
+            assert saved[0]['requirements'][0]['candidates'][0]['id']==ident and not saved[0]['requirements'][1]['candidates']
+            request('/api/applications',token,expected=401,session='')
+
             if shutil.which('tesseract'):
                 imagebody={**body,'fields':{**body['fields'],'title':'Fictional image'},'bytes':png['image']}
                 image=request('/api/documents',token,'POST',imagebody)
@@ -121,7 +135,7 @@ def main():
             assert any(r['type']=='Transcript' and r['available'] for r in check[0]['requirements'])
             backup=request('/api/backup', token)
             assert backup == (home/'vault.bin').read_bytes()
-            assert PAYLOAD not in backup and b'Fictional transcript' not in backup
+            assert PAYLOAD not in backup and b'Fictional transcript' not in backup and b'Synthetic vacancy' not in backup
             request('/api/lock',token,'POST',{})
             request('/api/documents',token,expected=401)
             SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD,'keyFile':KEYFILE})['session']
@@ -135,11 +149,13 @@ def main():
             assert restored['initialized'] and not restored['unlocked']
             SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD,'keyFile':KEYFILE})['session']
             assert request(f'/api/documents/{ident}/download',token)==PAYLOAD
+            assert request('/api/applications',token)[0]['name']=='Synthetic vacancy'
+            request(f'/api/applications/{application["id"]}',token,'DELETE')
             request(f'/api/documents/{ident}',token,'DELETE')
             assert request('/api/status',token)['count']==0
         finally:
             stop(proc)
-    print('HTTP smoke test passed: UI, access checks, encrypted import, search, duplicate rejection, export, lock/unlock, backup restore, delete.')
+    print('HTTP smoke test passed: UI, access checks, encrypted import, search, duplicate rejection, export, lock/unlock, backup restore, application analysis and encrypted checklists, image conversion, size rejection, delete.')
 
 if __name__ == '__main__':
     main()

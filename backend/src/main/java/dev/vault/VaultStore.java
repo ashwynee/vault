@@ -22,7 +22,7 @@ public class VaultStore implements AutoCloseable {
     private static final long IDLE_MS=5*60*1000;
     private static final Set<String> CATEGORIES=Set.of("Education","Identity","Healthcare","Employment","Finance","Purchases","Other");
     record Entry(String id,String title,String category,String type,String format,String expiresOn,String notes,String text,String extraction,String hash,byte[] data,String createdAt,List<String> relatedIds,List<String> tags) {Entry{tags=tags==null?List.of():List.copyOf(tags);}}
-    record Snapshot(List<Entry> documents) {}
+    record Snapshot(List<Entry> documents,List<ApplicationRequirements.Saved> applications) {Snapshot(List<Entry> documents){this(documents,List.of());}}
     record Summary(String id,String title,String category,String type,String format,String expiresOn,String notes,String extraction,int size,String createdAt,List<String> relatedIds,List<String> tags) {}
     record Detail(Summary document,String text) {}
     record Status(boolean initialized,boolean unlocked,int count,int limitMiB,long usedBytes,boolean keyFileRequired) {}
@@ -38,6 +38,7 @@ public class VaultStore implements AutoCloseable {
     private String sessionToken;
     private int failedAttempts;
     private List<Entry> docs=List.of();
+    private List<ApplicationRequirements.Saved> applications=List.of();
     private long lastActivity,nextAttempt;
     @Autowired
     public VaultStore(ObjectMapper mapper,@Value("${vault.home:${user.home}/.vault-local}") String home) throws IOException {
@@ -96,8 +97,8 @@ public class VaultStore implements AutoCloseable {
             }
             byte[] data=readContainer();int version=VaultCrypto.version(data);byte[] newSalt=VaultCrypto.salt(data);
             candidate=VaultCrypto.derive(chars,newSalt,factor(version,keyfile));
-            plain=VaultCrypto.decrypt(data,candidate);List<Entry> items=parse(plain);
-            docs=items;key=candidate;candidate=null;salt=newSalt;containerVersion=version;newSession();
+            plain=VaultCrypto.decrypt(data,candidate);Snapshot parsed=parse(plain);
+            docs=parsed.documents;applications=parsed.applications;key=candidate;candidate=null;salt=newSalt;containerVersion=version;newSession();
         }finally{Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);VaultCrypto.wipe(plain);}
     }
     synchronized void enableKeyFile(String pass,byte[] keyfile)throws IOException,GeneralSecurityException{
@@ -112,8 +113,8 @@ public class VaultStore implements AutoCloseable {
             VaultCrypto.wipe(key);key=newCandidate;newCandidate=null;salt=newSalt;containerVersion=VaultCrypto.KEYFILE;newSession();
         }finally{Arrays.fill(chars,'\0');VaultCrypto.wipe(oldCandidate);VaultCrypto.wipe(newCandidate);}
     }
-    private List<Entry> parse(byte[] plain) throws IOException {
-        List<Entry> items=mapper.readValue(plain,Snapshot.class).documents();
+    private Snapshot parse(byte[] plain) throws IOException {
+        Snapshot snapshot=mapper.readValue(plain,Snapshot.class);List<Entry> items=snapshot.documents();
         if(items==null||items.size()>MAX_DOCS||items.stream().anyMatch(d->d==null||d.data==null||d.data.length>MAX_FILE)||items.stream().mapToLong(d->d.data.length).sum()>MAX_TOTAL)throw new IOException("Invalid vault payload");
         try {
             Set<String> ids=new HashSet<>();
@@ -123,13 +124,22 @@ public class VaultStore implements AutoCloseable {
             }
             for(Entry e:items)if(e.relatedIds.stream().anyMatch(x->x==null||x.equals(e.id)||!ids.contains(x)))throw new IllegalArgumentException();
         }catch(RuntimeException e){throw new IOException("Invalid vault payload");}
-        return List.copyOf(items);
+        try {
+            var apps=snapshot.applications==null?List.<ApplicationRequirements.Saved>of():snapshot.applications;
+            if(apps.size()>30||apps.stream().map(ApplicationRequirements.Saved::id).distinct().count()!=apps.size())throw new IllegalArgumentException();
+            List<ApplicationRequirements.Saved> safe=new ArrayList<>();
+            for(var a:apps){UUID.fromString(a.id());safe.add(normalizeApplication(a.id(),new ApplicationRequirements.Draft(a.name(),a.url(),a.items())));}
+            return new Snapshot(List.copyOf(items),List.copyOf(safe));
+        }catch(RuntimeException e){throw new IOException("Invalid checklist data");}
     }
-    synchronized void lock(){VaultCrypto.wipe(key);key=null;salt=null;sessionToken=null;for(Entry e:docs)VaultCrypto.wipe(e.data);docs=List.of();}
+    synchronized void lock(){VaultCrypto.wipe(key);key=null;salt=null;sessionToken=null;for(Entry e:docs)VaultCrypto.wipe(e.data);docs=List.of();applications=List.of();}
     private byte[] readContainer() throws IOException {long length=Files.size(file);if(length>MAX_CONTAINER||length<32)throw new IOException("Invalid container size");try(var in=Files.newInputStream(file)){byte[] data=in.readNBytes(MAX_CONTAINER+1);if(data.length>MAX_CONTAINER)throw new IOException("Invalid container size");return data;}}
     private void persist(List<Entry> entries,byte[] encryptionKey,byte[] encryptionSalt) throws IOException,GeneralSecurityException {persist(entries,encryptionKey,encryptionSalt,containerVersion);}
     private void persist(List<Entry> entries,byte[] encryptionKey,byte[] encryptionSalt,int version) throws IOException,GeneralSecurityException {
-        byte[] plain=mapper.writeValueAsBytes(new Snapshot(entries));
+        persist(entries,applications,encryptionKey,encryptionSalt,version);
+    }
+    private void persist(List<Entry> entries,List<ApplicationRequirements.Saved> apps,byte[] encryptionKey,byte[] encryptionSalt,int version)throws IOException,GeneralSecurityException{
+        byte[] plain=mapper.writeValueAsBytes(new Snapshot(entries,apps));
         try {byte[] encrypted=VaultCrypto.encrypt(plain,encryptionKey,encryptionSalt,version);if(encrypted.length>MAX_CONTAINER)throw new IllegalArgumentException("Vault capacity reached.");writeAtomic(encrypted);}
         finally{VaultCrypto.wipe(plain);}
     }
@@ -211,8 +221,41 @@ public class VaultStore implements AutoCloseable {
         checkAttempt();
         char[] chars=password(pass,false);byte[] candidate=null,plain=null;
         List<Entry> items=null;
-        try{byte[] newSalt=VaultCrypto.salt(encrypted);candidate=VaultCrypto.derive(chars,newSalt,factor(VaultCrypto.version(encrypted),keyfile));plain=VaultCrypto.decrypt(encrypted,candidate);items=parse(plain);writeAtomic(encrypted);nextAttempt=0;failedAttempts=0;}
+        try{byte[] newSalt=VaultCrypto.salt(encrypted);candidate=VaultCrypto.derive(chars,newSalt,factor(VaultCrypto.version(encrypted),keyfile));plain=VaultCrypto.decrypt(encrypted,candidate);items=parse(plain).documents;writeAtomic(encrypted);nextAttempt=0;failedAttempts=0;}
         finally{Arrays.fill(chars,'\0');VaultCrypto.wipe(candidate);VaultCrypto.wipe(plain);if(items!=null)items.forEach(d->VaultCrypto.wipe(d.data));}
+    }
+    synchronized byte[] convert(String id,DocumentConverter.Options options){
+        requireUnlocked();if(options==null)throw new IllegalArgumentException("Conversion settings required.");
+        return DocumentExtractor.convert(find(id).data,options);
+    }
+    private static ApplicationRequirements.Saved normalizeApplication(String id,ApplicationRequirements.Draft draft){
+        if(draft==null||draft.items()==null||draft.items().isEmpty()||draft.items().size()>30)throw new IllegalArgumentException("Enter 1–30 document requirements.");
+        String name=field(draft.name(),120),url=field(draft.url(),2048);
+        if(name.isBlank())throw new IllegalArgumentException("Application name required.");
+        if(!url.isBlank())ApplicationRequirements.publicUri(url);
+        var items=new ArrayList<ApplicationRequirements.Item>();
+        for(var i:draft.items()){
+            String label=field(i.name(),100),format=field(i.format(),4).toUpperCase(Locale.ROOT),evidence=field(i.evidence(),500);
+            if(label.isEmpty()||!Set.of("","PDF","PNG","JPG","TXT").contains(format)||i.minKb()<0||i.maxKb()<0||i.minKb()>8192||i.maxKb()>8192||
+                i.maxKb()!=0&&i.minKb()>i.maxKb()||i.width()<0||i.height()<0||i.width()>1600||i.height()>1600||(i.width()==0)!=(i.height()==0)||
+                (format.equals("PDF")||format.equals("TXT"))&&i.width()!=0)throw new IllegalArgumentException("Invalid requirement size, format or dimensions.");
+            items.add(new ApplicationRequirements.Item(label,format,i.minKb(),i.maxKb(),i.width(),i.height(),evidence));
+        }
+        return new ApplicationRequirements.Saved(id,name,url,List.copyOf(items));
+    }
+    synchronized List<ApplicationRequirements.View> applications(){
+        requireUnlocked();return applications.stream().map(a->new ApplicationRequirements.View(a.id(),a.name(),a.url(),
+            a.items().stream().map(i->new ApplicationRequirements.Match(i,docs.stream().filter(d->d.expiresOn.isEmpty()||!LocalDate.parse(d.expiresOn).isBefore(LocalDate.now())).map(VaultStore::summary).filter(d->ApplicationRequirements.matches(i,d)).toList())).toList())).toList();
+    }
+    synchronized ApplicationRequirements.Saved saveApplication(String id,ApplicationRequirements.Draft draft)throws Exception{
+        requireUnlocked();var updated=new ArrayList<>(applications);
+        if(id==null){if(updated.size()>=30)throw new IllegalArgumentException("Maximum 30 saved applications.");id=UUID.randomUUID().toString();}
+        else{String editId=id;if(!updated.removeIf(a->a.id().equals(editId)))throw new NoSuchElementException();}
+        var a=normalizeApplication(id,draft);updated.add(a);persist(docs,updated,key,salt,containerVersion);applications=List.copyOf(updated);return a;
+    }
+    synchronized void deleteApplication(String id)throws Exception{
+        requireUnlocked();var updated=new ArrayList<>(applications);if(!updated.removeIf(a->a.id().equals(id)))throw new NoSuchElementException();
+        persist(docs,updated,key,salt,containerVersion);applications=List.copyOf(updated);
     }
     synchronized List<Checklist> checklists(){
         requireUnlocked();

@@ -13,6 +13,8 @@ Assets: document bytes, metadata, search text, relationships, passphrase, separa
 | Corrupt writes | Encrypted temp file, forced write, atomic replacement, single process file lock | Power loss/directory metadata and unsupported filesystem behavior |
 | Unauthorized export | Explicit export button, download attachment warning | Copies no longer protected after export |
 | Lost passphrase, key file or device | Encrypted backup and restore into empty vault | Loss of either required factor is unrecoverable; old backups remain password-only, keep separate key-file backups |
+| Public website retrieval | Explicit user action, HTTPS hostname verification, pinned public IPv4, revalidated redirects, response and worker time limits; no cookies, documents or subresources | Network routing, DNS/TLS trust, unreviewed fetch implementation; public site learns IP and requested URL; private links must not be pasted |
+| Incorrect application suggestions or converted copies | Reviewable source snippets, editable requirements, byte/format validation, originals unchanged | Rule-based matches are incomplete; PDFs may lose signatures, links and text; no guarantee of submission acceptance |
 | Compromised updates | Source available, CI, npm lockfile | No signing or professional audit, dependencies must be reviewed |
 
 Security gates: independent crypto and HTTP review; fuzz input and parser isolation; verify encrypted backups and restore on target OS, harden installer/update, test Windows file ACL and crash behavior, review dependencies. Do not handle genuine sensitive records until those gates pass. Report issues privately per SECURITY.md.
