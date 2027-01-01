@@ -6,7 +6,13 @@ A local-first document management MVP. Keep PDFs, images and text files, organiz
 
 > **Experimental software. Use synthetic documents only.** Encryption is implemented but has not had an independent security audit; this is not a production-ready password or document vault.
 
-## Run on Windows (normal Command Prompt)
+## Windows desktop installer (experimental)
+
+The [Windows installer workflow](https://github.com/ashwynee/vault/actions/workflows/windows-installer.yml) builds a Windows x64 per-user EXE and checksum. A successful run provides the `Vault-Windows-x64-experimental` artifact. Extract its ZIP, run `Vault-Setup-0.6.0-x64.exe`, and start Vault from the Start menu or shortcut. No separate Java, Maven, Node or OCR installation is intended. The native launcher starts the existing browser UI, not an embedded webview. Use **Lock and exit** to stop Vault.
+
+This installer is an unsigned experimental test build; the workflow must succeed before an executable is available. Export a backup and stop older Vault instances first. See [installer instructions, build prerequisites and verification checklist](desktop/README.md).
+
+## Run from source on Windows (normal Command Prompt)
 
 Prerequisites: Git, JDK 21, Maven 3.9+, Node.js 22+ and npm. Initial build downloads dependencies (no paid services).
 
@@ -27,7 +33,7 @@ build.cmd
 start-vault.cmd
 ```
 
-Check that the launcher reports v0.5.0 and refresh the browser (Ctrl+F5). Existing password-only vaults unlock as before. In Settings, enable key file protection to migrate the existing encrypted container; first save the generated key file separately (preferably on a removable drive), select it and re-enter your current passphrase. Test locking and unlocking with both factors, then export a new encrypted backup. Old backups remain password-only and should be protected accordingly. Do not delete the original data or backup during migration.
+Check that the launcher reports v0.6.0 and refresh the browser (Ctrl+F5). Existing password-only vaults unlock as before. In Settings, enable key file protection to migrate the existing encrypted container; first save the generated key file separately (preferably on a removable drive), select it and re-enter your current passphrase. Test locking and unlocking with both factors, then export a new encrypted backup. Old backups remain password-only and should be protected accordingly. Do not delete the original data or backup during migration.
 
 The app serves its built React UI and API from the same loopback origin. Do not expose its port to a network or host it on the internet. The Vite-only dev server is not a supported path for the real vault.
 
@@ -68,7 +74,7 @@ cd ../backend
 mvn test
 ```
 
-CI builds the combined application and runs `python3 tests/smoke.py` against the packaged JAR using synthetic data in temporary folders. The desktop shell is a future step; currently Vault launches as a local browser interface, not a native Tauri installer. No SQLCipher, cloud sync, AI model, notification daemon, password recovery mechanism or production update mechanism is shipped.
+CI builds the combined application and runs `python3 tests/smoke.py` against the packaged JAR using synthetic data in temporary folders. The Windows installer build uses jpackage with a bundled Java runtime and private English OCR. The native lifecycle window opens the same local browser interface; Tauri and embedded webview packaging remain future work. No SQLCipher, cloud sync, AI model, notification daemon, password recovery mechanism or production update mechanism is shipped.
 
 See [architecture](docs/architecture.md), [threat model](docs/threat-model.md), [desktop feasibility](desktop/README.md), [roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md), and [security policy](SECURITY.md).
 

@@ -12,6 +12,9 @@ Required separate key file for new vaults, explicit migration for legacy vaults,
 ## 0.5 application preparation
 Local PDF/image conversion and size constraints, temporary file conversion, opt-in public link analysis and offline pasted instructions, encrypted editable application checklists with possible document matches.
 
+## 0.6 desktop packaging
+Windows x64 jpackage installer workflow with private Java/English OCR runtime, native lifecycle window and versioned test artifacts. Windows installation and independent review are release gates.
+
 ## Next quality milestone
 Backend and integration test confirmation, Windows runtime and browser testing, parser sandbox, security review, supply-chain and license review, better exception handling, automated frontend behavior tests and performance evaluation.
 

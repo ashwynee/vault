@@ -16,7 +16,7 @@ public class VaultController {
     record Import(VaultStore.Fields fields,String bytes,boolean extract){}
     record Restore(String password,String bytes,String keyFile){}
     static byte[] keyFile(String encoded){if(encoded==null||encoded.isBlank())return null;if(encoded.length()!=44)throw new IllegalArgumentException("Invalid Vault key file.");byte[] key=Base64.getDecoder().decode(encoded);if(key.length!=32){VaultCrypto.wipe(key);throw new IllegalArgumentException("Invalid Vault key file.");}return key;}
-    @GetMapping("/bootstrap") Map<String,String> bootstrap(){return Map.of("token",access.token(),"version","0.5.0");}
+    @GetMapping("/bootstrap") Map<String,String> bootstrap(){return Map.of("token",access.token(),"version","0.6.0");}
     @GetMapping("/status") VaultStore.Status status(@RequestHeader(value="X-Vault-Session",required=false)String session){return store.statusFor(session);}
     @PostMapping("/create") Auth create(@RequestBody Password p)throws Exception{byte[] key=keyFile(p.keyFile);try{store.create(p.password,key);return new Auth(store.status(),store.sessionToken());}finally{VaultCrypto.wipe(key);}}
     @PostMapping("/unlock") Auth unlock(@RequestBody Password p)throws Exception{byte[] key=keyFile(p.keyFile);try{store.unlock(p.password,key);return new Auth(store.status(),store.sessionToken());}finally{VaultCrypto.wipe(key);}}

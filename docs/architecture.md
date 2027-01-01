@@ -16,6 +16,9 @@ A bounded document child worker converts images/PDFs with ImageIO/PDFBox using e
 
 Public page reading is an explicit opt-in request to a separate bounded child JVM (15-second overall timeout). The reader accepts only public HTTPS URLs on port 443, validates a resolved public IPv4 address, connects directly to that IP, verifies TLS against the hostname, permits at most three revalidated redirects and caps headers/body. No cookies, authentication, document data, browser profile, JavaScript or subresources are sent. Static HTML is parsed into plain text; no page HTML is rendered. Rule-based suggestions may miss documents or misinterpret instructions, especially tables or mixed formats. Pasted text is the offline fallback. No auto-upload.
 
+## Desktop packaging
+The Windows jpackage app image embeds the boot JAR, Java runtime with native Java executable retained, and a private Tesseract executable/DLL closure plus English language data. The native Swing launcher starts Spring Boot in the same JVM, opens the browser only after startup succeeds, and locks/closes the context on exit. Loopback binding, access checks and the existing encrypted user data location are unchanged. The bundled OCR path is resolved relative to the installed JAR, not PATH. The installer is unsigned; CI produces a test artifact rather than automatically releasing it. Windows installation, native lifecycle and license review remain required before public binary distribution.
+
 ## Future
 Move to a per-document encrypted blob format and SQLCipher metadata when storage size warrants it; add password changes and wrapped recovery keys, authenticated backup rotation, isolated parser processes, local notifications, audit events, Tauri native packaging with private IPC, dependency/SBOM checks and platform-specific signing. Do not ship real-data support before independent security review.
 

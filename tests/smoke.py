@@ -2,6 +2,7 @@
 from pathlib import Path
 import base64
 import json
+import os
 import socket
 import shutil
 import subprocess
@@ -11,7 +12,9 @@ import urllib.request
 import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
-JAR = ROOT / 'backend/target/vault-api-0.5.0-SNAPSHOT.jar'
+JAR = Path(os.environ.get('VAULT_TEST_JAR', ROOT / 'backend/target/vault-api-0.6.0-SNAPSHOT.jar'))
+JAVA = os.environ.get('VAULT_TEST_JAVA', 'java')
+PACKAGED = os.environ.get('VAULT_TEST_PACKAGED') == '1'
 BASE = 'http://127.0.0.1:8765'
 PASSWORD = 'fictional test passphrase only'
 KEYFILE = base64.b64encode(bytes(range(32))).decode()
@@ -40,9 +43,9 @@ def request(path, token=None, method='GET', body=None, expected=200, headers=Non
         return None
 
 def start(home):
-    proc = subprocess.Popen(['java', '-Dvault.home=' + str(home), '-jar', str(JAR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen([JAVA, '-Dvault.home=' + str(home), *(['-Dvault.packaged=true'] if PACKAGED else []), '-jar', str(JAR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        for _ in range(100):
+        for _ in range(300):
             if proc.poll() is not None:
                 raise RuntimeError('Vault exited before startup.')
             try:
@@ -117,7 +120,7 @@ def main():
             assert saved[0]['requirements'][0]['candidates'][0]['id']==ident and not saved[0]['requirements'][1]['candidates']
             request('/api/applications',token,expected=401,session='')
 
-            if shutil.which('tesseract'):
+            if PACKAGED or shutil.which('tesseract'):
                 imagebody={**body,'fields':{**body['fields'],'title':'Fictional image'},'bytes':png['image']}
                 image=request('/api/documents',token,'POST',imagebody)
                 assert 'fictional' in request(f"/api/documents/{image['id']}",token)['text'].lower()

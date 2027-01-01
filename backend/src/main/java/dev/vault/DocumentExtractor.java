@@ -3,6 +3,7 @@ package dev.vault;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -34,7 +35,13 @@ final class DocumentExtractor {
     private static Result run(byte[] data,int limit,int seconds,String... args){
         Process process=null;ExecutorService pool=Executors.newVirtualThreadPerTaskExecutor();
         try{
-            process=new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            var builder=new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD);
+            if(Boolean.getBoolean("vault.packaged")&&Path.of(args[0]).getFileName().toString().equalsIgnoreCase("tesseract.exe")){
+                Path bin=Path.of(args[0]).getParent();builder.directory(bin.toFile());
+                builder.environment().put("PATH",bin+File.pathSeparator+Path.of(System.getenv("SystemRoot"),"System32"));
+                builder.environment().remove("TESSDATA_PREFIX");
+            }
+            process=builder.start();
             final Process p=process;
             Future<?> input=pool.submit(()->{try(var out=p.getOutputStream()){out.write(data);}catch(IOException ignored){}});
             Future<byte[]> output=pool.submit(()->{try(var in=p.getInputStream()){byte[] bytes=in.readNBytes(limit+1);if(bytes.length>limit)p.destroyForcibly();return bytes;}});
@@ -68,8 +75,20 @@ final class DocumentExtractor {
         }catch(Exception e){throw new IllegalArgumentException("Preview could not be rendered safely.");}
         finally{VaultCrypto.wipe(r.bytes);}
     }
+    static String[] ocrCommand(){
+        if(!Boolean.getBoolean("vault.packaged"))return new String[]{"tesseract","stdin","stdout","-l","eng"};
+        // jpackage app image: the boot JAR and the private OCR directory are siblings.
+        // No PATH fallback in installed mode: never run an unrelated executable.
+        String cp=System.getProperty("java.class.path");
+        if(cp==null||cp.contains(File.pathSeparator)||!cp.endsWith(".jar"))throw new IllegalStateException("Packaged Vault classpath is invalid.");
+        Path root=Path.of(cp).toAbsolutePath().normalize().getParent().resolve("ocr");
+        Path binary=root.resolve(System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("windows")?"tesseract.exe":"tesseract");
+        Path data=root.resolve("tessdata");
+        if(!Files.isRegularFile(binary)||!Files.isRegularFile(data.resolve("eng.traineddata")))throw new IllegalStateException("Bundled OCR files are missing. Reinstall Vault.");
+        return new String[]{binary.toString(),"stdin","stdout","--tessdata-dir",data.toString(),"-l","eng"};
+    }
     private static String ocr(byte[] png){
-        Result r=run(png,TEXT_LIMIT*4+16,20,"tesseract","stdin","stdout","-l","eng");
+        Result r=run(png,TEXT_LIMIT*4+16,20,ocrCommand());
         if("unavailable".equals(r.error))throw new IllegalArgumentException("OCR is required. Install Tesseract with English language data and add it to PATH.");
         if(r.error!=null)throw new IllegalArgumentException("Text extraction failed or exceeded its time limit. Try a smaller, clearer document.");
         try{return new String(r.bytes,StandardCharsets.UTF_8);}finally{VaultCrypto.wipe(r.bytes);}
