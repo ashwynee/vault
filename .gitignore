@@ -1,0 +1,15 @@
+node_modules/
+dist/
+target/
+.env*
+*.db
+*.db-*
+*.sqlite*
+*.vault
+*.pem
+*.key
+*.pdf
+vault-data/
+.idea/
+.vscode/
+.DS_Store
