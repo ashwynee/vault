@@ -11,9 +11,10 @@ import urllib.request
 import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
-JAR = ROOT / 'backend/target/vault-api-0.3.0-SNAPSHOT.jar'
+JAR = ROOT / 'backend/target/vault-api-0.4.0-SNAPSHOT.jar'
 BASE = 'http://127.0.0.1:8765'
 PASSWORD = 'fictional test passphrase only'
+KEYFILE = base64.b64encode(bytes(range(32))).decode()
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SESSION = ""
 PAYLOAD = (ROOT / 'samples/synthetic-transcript.txt').read_bytes()
@@ -85,8 +86,9 @@ def main():
             request('/api/status', expected=403)
             request('/api/bootstrap', expected=403, headers={'Origin':'https://example.invalid'})
             assert not request('/api/status', token)['initialized']
-            SESSION=request('/api/create', token, 'POST', {'password':PASSWORD})['session']
+            SESSION=request('/api/create', token, 'POST', {'password':PASSWORD,'keyFile':KEYFILE})['session']
             assert not request('/api/status',token,session='')['unlocked']
+            assert request('/api/status',token)['keyFileRequired']
             request('/api/documents',token,expected=401,session='')
             body = {'fields':{'title':'Fictional transcript','category':'','type':'','expiresOn':'','notes':'Synthetic note','relatedIds':[]},'bytes':base64.b64encode(PAYLOAD).decode(),'extract':False}
             doc = request('/api/documents', token, 'POST', body)
@@ -111,7 +113,7 @@ def main():
             blank={**body,'bytes':base64.b64encode(b'   ').decode()}
             request('/api/documents',token,'POST',blank,expected=400)
             old=SESSION
-            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD})['session']
+            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD,'keyFile':KEYFILE})['session']
             assert old!=SESSION
             request('/api/documents',token,expected=401,session=old)
 
@@ -122,16 +124,16 @@ def main():
             assert PAYLOAD not in backup and b'Fictional transcript' not in backup
             request('/api/lock',token,'POST',{})
             request('/api/documents',token,expected=401)
-            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD})['session']
+            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD,'keyFile':KEYFILE})['session']
             assert request(f'/api/documents/{ident}/download',token)==PAYLOAD
         finally:
             stop(proc)
         SESSION=''
         proc, token = start(Path(temp)/'second')
         try:
-            restored=request('/api/restore',token,'POST',{'password':PASSWORD,'bytes':base64.b64encode(backup).decode()})
+            restored=request('/api/restore',token,'POST',{'password':PASSWORD,'keyFile':KEYFILE,'bytes':base64.b64encode(backup).decode()})
             assert restored['initialized'] and not restored['unlocked']
-            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD})['session']
+            SESSION=request('/api/unlock',token,'POST',{'password':PASSWORD,'keyFile':KEYFILE})['session']
             assert request(f'/api/documents/{ident}/download',token)==PAYLOAD
             request(f'/api/documents/{ident}',token,'DELETE')
             assert request('/api/status',token)['count']==0

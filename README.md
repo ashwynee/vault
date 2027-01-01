@@ -19,17 +19,25 @@ start-vault.cmd
 
 Open **http://127.0.0.1:8765** when Spring Boot finishes starting. After building once, run only `start-vault.cmd` to start offline. Stop the server with Ctrl+C. On Linux/macOS use `sh build.sh` and `sh start-vault.sh`.
 
-**Upgrading from 0.2:** export an encrypted backup first, stop the running server, pull the new code, then rebuild and start. Existing vault format and passphrase are unchanged.
+**Upgrading from 0.2 or 0.3:** export an encrypted backup first, stop the running server with Ctrl+C, then run:
+
+```cmd
+git pull --ff-only origin main
+build.cmd
+start-vault.cmd
+```
+
+Check that the launcher reports v0.4.0 and refresh the browser (Ctrl+F5). Existing password-only vaults unlock as before. In Settings, enable key file protection to migrate the existing encrypted container; first save the generated key file separately (preferably on a removable drive), select it and re-enter your current passphrase. Test locking and unlocking with both factors, then export a new encrypted backup. Old backups remain password-only and should be protected accordingly. Do not delete the original data or backup during migration.
 
 The app serves its built React UI and API from the same loopback origin. Do not expose its port to a network or host it on the internet. The Vite-only dev server is not a supported path for the real vault.
 
 ## Features
 
-- Create/unlock/lock a passphrase-protected local vault; inactivity lock after five minutes
+- Create/unlock/lock a local vault protected by a passphrase and a separate random 32-byte key file (required for new vaults); inactivity lock after five minutes
 - AES-256-GCM authenticated encryption of one complete snapshot, including file bytes, metadata, notes, extracted text and duplicate hashes
 - Argon2id (64 MiB, 3 iterations, one lane), per-vault random salt, new random GCM nonce each save
 - PDF, PNG, JPEG and UTF-8 text import (8 MiB each, 32 MiB source bytes in total, 200 records maximum)
-- Classification by title/extracted text, editing, relationships, duplicate detection and text search
+- Classification by title/extracted text, custom document types, searchable custom tags, editing, relationships, duplicate detection and text search
 - Mandatory local text extraction: TXT is built in; PDFBox extracts PDF text in a bounded child JVM (first 20 pages). Images and scanned PDFs use Tesseract English OCR on PATH (scanned PDFs: first three pages). New imports with no readable text or extraction failure are rejected. Existing documents remain accessible and can use Extract again. Text is capped.
 - In-app text, image and paginated PDF previews; image/PDF pages are rasterized in a bounded headless child JVM, never rendered as the original PDF. Expand preview without exporting.
 - Expiry dashboard, example checklists, original file export, encrypted backup export and restore to an empty vault
@@ -38,7 +46,7 @@ Import `samples/synthetic-transcript.txt` or `samples/synthetic-internship.txt` 
 
 ## Storage and security
 
-Default storage: `%USERPROFILE%\.vault-local\vault.bin` on Windows, `~/.vault-local/vault.bin` on Linux/macOS. Override with JVM property `-Dvault.home=...` before `-jar` to use another empty directory. No plaintext document database or uploaded files are written by Vault itself. Operating system memory, crash dumps, external parser processes or downloaded originals may still expose plaintext. The password cannot be recovered; keep an encrypted backup and remember the passphrase.
+Default storage: `%USERPROFILE%\.vault-local\vault.bin` on Windows, `~/.vault-local/vault.bin` on Linux/macOS. Override with JVM property `-Dvault.home=...` before `-jar` to use another empty directory. No plaintext document database or uploaded files are written by Vault itself. Operating system memory, crash dumps, external parser processes or downloaded originals may still expose plaintext. Neither the passphrase nor the key file can be recovered. Keep a secure backup of both the encrypted container and the separate key file; losing either factor permanently prevents access to version 2 vaults. The key file is generated locally and used as an Argon2id secret, not merely checked by the UI. Keep it off the same disk as the encrypted vault. This is not hardware-backed MFA and cannot protect against a compromised device or theft of both factors.
 
 The snapshot design is deliberately small-scale. Each write re-encrypts the whole container with an authenticated header and atomic replacement. POSIX file permission tightening is best-effort; Windows ACLs inherit from the user's folder. The local HTTP API uses a process capability and a separate unlock-session token (memory only); a new unlock invalidates earlier tab sessions. Closing or refreshing a tab attempts to lock; idle timeout remains the fallback. Strict loopback Host/Origin checks, CSP, no-store and no CORS are enforced. Malware or other local programs with user permissions remain out of scope. Child processes have time, size and Java heap limits, but no OS-level sandbox. No claim of secure deletion, compliance or professional security audit.
 
@@ -52,7 +60,7 @@ cd ../backend
 mvn test
 ```
 
-CI builds the combined application and runs `python3 tests/smoke.py` against the packaged JAR using synthetic data in temporary folders. The desktop shell is a future step; currently Vault launches as a local browser interface, not a native Tauri installer. No SQLCipher, cloud sync, AI model, notification daemon, password recovery key or production update mechanism is shipped.
+CI builds the combined application and runs `python3 tests/smoke.py` against the packaged JAR using synthetic data in temporary folders. The desktop shell is a future step; currently Vault launches as a local browser interface, not a native Tauri installer. No SQLCipher, cloud sync, AI model, notification daemon, password recovery mechanism or production update mechanism is shipped.
 
 See [architecture](docs/architecture.md), [threat model](docs/threat-model.md), [desktop feasibility](desktop/README.md), [roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md), and [security policy](SECURITY.md).
 

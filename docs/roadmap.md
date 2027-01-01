@@ -6,6 +6,9 @@ Encrypted local snapshot, master passphrase, document import, search, classifica
 ## 0.3 preview and session hardening
 In-app raster previews, mandatory extraction, PDFBox isolated worker, optional Tesseract scanned-PDF OCR, rotating unlock sessions and response hardening. Existing encrypted container unchanged.
 
+## 0.4 key-file protection and custom organization
+Required separate key file for new vaults, explicit migration for legacy vaults, user-defined types and searchable custom tags.
+
 ## Next quality milestone
 Backend and integration test confirmation, Windows runtime and browser testing, parser sandbox, security review, supply-chain and license review, better exception handling, automated frontend behavior tests and performance evaluation.
 

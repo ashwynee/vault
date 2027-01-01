@@ -18,7 +18,7 @@ class LocalAccessFilterTest {
  }
  @Test void requiresUnlockSessionForDocuments()throws Exception{
     try(var store=new VaultStore(new ObjectMapper(),home.resolve("second"))){
-        store.create("synthetic test passphrase");var filter=new LocalAccessFilter(store);
+        store.create("synthetic test passphrase",new byte[32]);var filter=new LocalAccessFilter(store);
         var req=new MockHttpServletRequest("GET","/api/documents");req.addHeader("Host","127.0.0.1:8765");req.addHeader("X-Vault-Token",filter.token());
         var res=new MockHttpServletResponse();filter.doFilter(req,res,new MockFilterChain());assertEquals(401,res.getStatus());
         req=new MockHttpServletRequest("GET","/api/documents");req.addHeader("Host","127.0.0.1:8765");req.addHeader("X-Vault-Token",filter.token());req.addHeader("X-Vault-Session",store.sessionToken());
